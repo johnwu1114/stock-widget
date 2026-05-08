@@ -41,6 +41,12 @@ const STOOQ_ROW_FETCH_EXPORTS = STOOQ_CODES.map(
 const STOOQ_TITLE_FETCH_EXPORTS = STOOQ_CODES.map(
     (code, index) => `export STOOQ_TITLE_${index}="$(fetch_stooq_title ${JSON.stringify(code)})"`,
 ).join("\n");
+const STOOQ_ROW_CACHE_EXPORTS = STOOQ_CODES.map(
+    (code, index) => `export STOOQ_ROW_CACHE_${index}="$(read_stooq_cache row ${JSON.stringify(code)})"`,
+).join("\n");
+const STOOQ_TITLE_CACHE_EXPORTS = STOOQ_CODES.map(
+    (code, index) => `export STOOQ_TITLE_CACHE_${index}="$(read_stooq_cache title ${JSON.stringify(code)})"`,
+).join("\n");
 const COINBASE_CURRENT_FETCH_EXPORTS = COINBASE_CODES.map(
     (code, index) => `export COINBASE_CURRENT_${index}="$(fetch_coinbase_spot ${JSON.stringify(code)})"`,
 ).join("\n");
@@ -126,6 +132,25 @@ def load_json(payload):
         except json.JSONDecodeError:
             return None
 
+def is_stooq_row_usable(payload):
+    row = (payload or "").strip()
+    if not row:
+        return False
+    lowered = row.lower()
+    if "exceeded the daily hits limit" in lowered or "the data has been hidden" in lowered:
+        return False
+    columns = [column.strip() for column in row.split(",")]
+    return len(columns) >= 7
+
+def pick_payload(primary_payload, cached_payload, validator=None):
+    if validator is None:
+        return primary_payload or cached_payload
+    if validator(primary_payload):
+        return primary_payload
+    if validator(cached_payload):
+        return cached_payload
+    return primary_payload or cached_payload
+
 def build_quote(quote_def, price, change, pct):
     price_digits = quote_def.get("priceDigits", 2)
     change_digits = quote_def.get("changeDigits", 2)
@@ -143,8 +168,8 @@ def build_quote(quote_def, price, change, pct):
     }
 
 def parse_stooq(quote_def, row_payload, title_payload):
-    row = (row_payload or "").strip()
-    title = (title_payload or "").strip()
+    row = pick_payload(row_payload, stooq_cached_rows.get(quote_def["code"], ""), is_stooq_row_usable).strip()
+    title = pick_payload(title_payload, stooq_cached_titles.get(quote_def["code"], "")).strip()
     if not row or not title:
         return placeholder(quote_def["symbol"])
 
@@ -236,6 +261,14 @@ stooq_titles = {
     code: os.environ.get(f"STOOQ_TITLE_{index}", "")
     for index, code in enumerate(stooq_codes)
 }
+stooq_cached_rows = {
+    code: os.environ.get(f"STOOQ_ROW_CACHE_{index}", "")
+    for index, code in enumerate(stooq_codes)
+}
+stooq_cached_titles = {
+    code: os.environ.get(f"STOOQ_TITLE_CACHE_{index}", "")
+    for index, code in enumerate(stooq_codes)
+}
 coinbase_current = {
     code: os.environ.get(f"COINBASE_CURRENT_{index}", "")
     for index, code in enumerate(coinbase_codes)
@@ -283,12 +316,79 @@ except Exception:
 const liveScript = `
 set -euo pipefail
 
+STOCK_WIDGET_CACHE_DIR=/private/tmp/uebersicht-stock-widget-cache
+mkdir -p "$STOCK_WIDGET_CACHE_DIR"
+
+fetch_url() {
+  curl --silent --show-error --fail --location \
+    --retry 2 --retry-delay 1 --retry-all-errors \
+    --connect-timeout 5 --max-time 15 \
+    "$1" || return 0
+}
+
+stooq_cache_key() {
+  printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_'
+}
+
+stooq_cache_path() {
+  local kind=$1
+  local code=$2
+  local key
+  key=$(stooq_cache_key "$code")
+  printf '%s/%s-%s.txt' "$STOCK_WIDGET_CACHE_DIR" "$kind" "$key"
+}
+
+read_stooq_cache() {
+  local kind=$1
+  local code=$2
+  local path
+  path=$(stooq_cache_path "$kind" "$code")
+  if [ -f "$path" ]; then
+    cat "$path"
+  fi
+}
+
+write_stooq_cache() {
+  local kind=$1
+  local code=$2
+  local payload=$3
+  local path
+  path=$(stooq_cache_path "$kind" "$code")
+  [ -n "$payload" ] || return 0
+  printf '%s' "$payload" > "$path"
+}
+
+is_stooq_row_usable() {
+  local payload=\${1-}
+  [ -n "$payload" ] || return 1
+  case "$payload" in
+    *"Exceeded the daily hits limit"*|*"The data has been hidden"*)
+      return 1
+      ;;
+  esac
+  [[ "$payload" == *,*,*,*,*,*,* ]]
+}
+
 fetch_stooq_row() {
-  curl -sf "https://stooq.com/q/l/?s=$1&i=d" || return 0
+  local code=$1
+  local payload
+  payload=$(fetch_url "https://stooq.com/q/l/?s=$code&i=d" || true)
+  if is_stooq_row_usable "$payload"; then
+    write_stooq_cache row "$code" "$payload"
+    printf '%s' "$payload"
+  fi
 }
 
 fetch_stooq_title() {
-  curl -sf "https://stooq.com/q/?s=$1" | perl -0ne 'print $1 if /<title>(.*?)<\\/title>/si' || return 0
+  local code=$1
+  local html
+  local title
+  html=$(fetch_url "https://stooq.com/q/?s=$code" || true)
+  title=$(printf '%s' "$html" | perl -0ne 'print $1 if /<title>(.*?)<\\/title>/si' || true)
+  if [ -n "$title" ]; then
+    write_stooq_cache title "$code" "$title"
+    printf '%s' "$title"
+  fi
 }
 
 fetch_coinbase_spot() {
@@ -314,6 +414,8 @@ export STOOQ_CODES_JSON=${JSON.stringify(JSON.stringify(STOOQ_CODES))}
 export COINBASE_CODES_JSON=${JSON.stringify(JSON.stringify(COINBASE_CODES))}
 ${STOOQ_ROW_FETCH_EXPORTS}
 ${STOOQ_TITLE_FETCH_EXPORTS}
+${STOOQ_ROW_CACHE_EXPORTS}
+${STOOQ_TITLE_CACHE_EXPORTS}
 ${COINBASE_CURRENT_FETCH_EXPORTS}
 ${COINBASE_PREV_FETCH_EXPORTS}
 export TWSE_STOCKS
