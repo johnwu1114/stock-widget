@@ -1,0 +1,10 @@
+# 根據這個設定檔為根設定
+root = true
+
+# 所有檔案
+[*]
+indent_style = space
+indent_size = 4
+insert_final_newline = true
+charset = utf-8
+trim_trailing_whitespace = true
