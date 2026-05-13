@@ -29,15 +29,18 @@ test("stooq parser falls back to cached row payload when live payload is rate li
             STOOQ_TITLE_CACHE_0: "",
             TWSE_STOCKS: "",
             TWSE_INDEX: "",
-            LIVE_PLACEHOLDER_JSON: "[]",
+            LIVE_PLACEHOLDER_JSON: '{"updatedAt": "", "quotes": []}',
+            FINAL_CACHE_PATH: "",
+            FINAL_CACHE_JSON: "",
         },
         encoding: "utf8",
     });
 
     assert.equal(result.status, 0, result.stderr);
 
-    const quotes = JSON.parse(result.stdout);
-    assert.deepEqual(quotes, [
+    const parsed = JSON.parse(result.stdout);
+    assert.match(parsed.updatedAt, /^\d{2}\/\d{2} \d{2}:\d{2}$/);
+    assert.deepEqual(parsed.quotes, [
         {
             symbol: "VWRA.L",
             price: "134.23",

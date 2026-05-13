@@ -1,4 +1,4 @@
-export const refreshFrequency = 20000;
+export const refreshFrequency = 900000;
 const COLUMN_SIZE = 6;
 const QUOTE_DEFS = [
     { symbol: "VWRA.L", source: "stooq", code: "vwra.uk" },
@@ -9,7 +9,7 @@ const QUOTE_DEFS = [
     { symbol: "IB01.L", source: "stooq", code: "ib01.uk" },
     { symbol: "TWII", source: "twse_index", code: "tse_t00.tw", priceDigits: 0, changeDigits: 2 },
     { symbol: "0050.TW", source: "twse_stock", code: "0050.tw" },
-    { symbol: "0051.TW", source: "twse_stock", code: "0051.tw" },
+    { symbol: "S&P500", source: "stooq", code: "^spx", priceDigits: 0, changeDigits: 2 },
     { symbol: "BTC/USD", source: "coinbase", code: "BTC-USD", priceDigits: 0, changeDigits: 0 },
     { symbol: "ETH/USD", source: "coinbase", code: "ETH-USD", priceDigits: 0, changeDigits: 2 },
     { symbol: "USD/TWD", source: "coinbase", code: "USD-TWD" },
@@ -53,11 +53,12 @@ const COINBASE_CURRENT_FETCH_EXPORTS = COINBASE_CODES.map(
 const COINBASE_PREV_FETCH_EXPORTS = COINBASE_CODES.map(
     (code, index) => `export COINBASE_PREV_${index}="$(fetch_coinbase_spot ${JSON.stringify(code)} "$COINBASE_PREV_DATE")"`,
 ).join("\n");
-const LIVE_PLACEHOLDER_JSON = JSON.stringify(LIVE_PLACEHOLDER_QUOTES);
+const LIVE_PLACEHOLDER_JSON = JSON.stringify({ updatedAt: "", quotes: LIVE_PLACEHOLDER_QUOTES });
 const PYTHON_NORMALIZER_SCRIPT = `
 import json
 import os
 import re
+from datetime import datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 quote_defs = json.loads(os.environ.get("QUOTE_DEFS_JSON", "[]"))
@@ -308,9 +309,29 @@ try:
 
         quotes.append(quote)
 
-    print(json.dumps(quotes, ensure_ascii=False))
+    has_real = any((quote.get("price") or "--") != "--" for quote in quotes)
+    cached_raw = (os.environ.get("FINAL_CACHE_JSON") or "").strip()
+
+    if has_real:
+        result = {
+            "updatedAt": datetime.now().strftime("%m/%d %H:%M"),
+            "quotes": quotes,
+        }
+        result_json = json.dumps(result, ensure_ascii=False)
+        cache_path = os.environ.get("FINAL_CACHE_PATH", "")
+        if cache_path:
+            try:
+                with open(cache_path, "w") as cache_file:
+                    cache_file.write(result_json)
+            except Exception:
+                pass
+        print(result_json)
+    elif cached_raw:
+        print(cached_raw)
+    else:
+        print(json.dumps({"updatedAt": "", "quotes": quotes}, ensure_ascii=False))
 except Exception:
-    print(os.environ.get("LIVE_PLACEHOLDER_JSON", "[]"))
+    print(os.environ.get("LIVE_PLACEHOLDER_JSON", '{"updatedAt": "", "quotes": []}'))
 `.trim();
 
 const liveScript = `
@@ -326,16 +347,37 @@ fetch_url() {
     "$1" || return 0
 }
 
-stooq_cache_key() {
+cache_key() {
   printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_'
+}
+
+cache_path() {
+  local key=$1
+  printf '%s/%s.txt' "$STOCK_WIDGET_CACHE_DIR" "$(cache_key "$key")"
 }
 
 stooq_cache_path() {
   local kind=$1
   local code=$2
-  local key
-  key=$(stooq_cache_key "$code")
-  printf '%s/%s-%s.txt' "$STOCK_WIDGET_CACHE_DIR" "$kind" "$key"
+  cache_path "$kind-$code"
+}
+
+read_market_cache() {
+  local key=$1
+  local path
+  path=$(cache_path "$key")
+  if [ -f "$path" ]; then
+    cat "$path"
+  fi
+}
+
+write_market_cache() {
+  local key=$1
+  local payload=$2
+  local path
+  path=$(cache_path "$key")
+  [ -n "$payload" ] || return 0
+  printf '%s' "$payload" > "$path"
 }
 
 read_stooq_cache() {
@@ -405,6 +447,11 @@ TWSE_STOCK_CODES=${JSON.stringify(TWSE_STOCK_REQUEST_CODES.join("|"))}
 TWSE_INDEX_CODES=${JSON.stringify(TWSE_INDEX_CODES.join("|"))}
 COINBASE_PREV_DATE=$(python3 -c "from datetime import date, timedelta; print((date.today() - timedelta(days=1)).isoformat())")
 LIVE_PLACEHOLDER_JSON=${JSON.stringify(LIVE_PLACEHOLDER_JSON)}
+FINAL_CACHE_PATH="$STOCK_WIDGET_CACHE_DIR/final.json"
+FINAL_CACHE_JSON=""
+if [ -f "$FINAL_CACHE_PATH" ]; then
+  FINAL_CACHE_JSON=$(cat "$FINAL_CACHE_PATH")
+fi
 
 TWSE_STOCKS=$(curl -sf "https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch=$TWSE_STOCK_CODES" || true)
 TWSE_INDEX=$(curl -sf "https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch=$TWSE_INDEX_CODES" || true)
@@ -421,6 +468,8 @@ ${COINBASE_PREV_FETCH_EXPORTS}
 export TWSE_STOCKS
 export TWSE_INDEX
 export LIVE_PLACEHOLDER_JSON
+export FINAL_CACHE_PATH
+export FINAL_CACHE_JSON
 
 python3 - <<'PY'
 ${PYTHON_NORMALIZER_SCRIPT}
@@ -455,46 +504,38 @@ const renderQuote = (quote) => (
     </div>
 );
 
+const renderBoard = (quotes, updatedAt) => {
+    const columns = [
+        quotes.slice(0, COLUMN_SIZE),
+        quotes.slice(COLUMN_SIZE),
+    ];
+
+    return (
+        <div className="board">
+            <div className="grid">
+                {columns.map((column, index) => (
+                    <div className="column" key={index}>
+                        {column.map(renderQuote)}
+                    </div>
+                ))}
+            </div>
+            {updatedAt && <div className="footer">更新於 {updatedAt}</div>}
+        </div>
+    );
+};
+
 export const render = ({ output }) => {
     const normalizedOutput = typeof output === "string" ? output.trim() : "";
 
     if (!normalizedOutput) {
-        const columns = [
-            LIVE_PLACEHOLDER_QUOTES.slice(0, COLUMN_SIZE),
-            LIVE_PLACEHOLDER_QUOTES.slice(COLUMN_SIZE),
-        ];
-
-        return (
-            <div className="board">
-                <div className="grid">
-                    {columns.map((column, index) => (
-                        <div className="column" key={index}>
-                            {column.map(renderQuote)}
-                        </div>
-                    ))}
-                </div>
-            </div>
-        );
+        return renderBoard(LIVE_PLACEHOLDER_QUOTES, "");
     }
 
     try {
-        const quotes = JSON.parse(normalizedOutput);
-        const columns = [
-            quotes.slice(0, COLUMN_SIZE),
-            quotes.slice(COLUMN_SIZE),
-        ];
-
-        return (
-            <div className="board">
-                <div className="grid">
-                    {columns.map((column, index) => (
-                        <div className="column" key={index}>
-                            {column.map(renderQuote)}
-                        </div>
-                    ))}
-                </div>
-            </div>
-        );
+        const parsed = JSON.parse(normalizedOutput);
+        const quotes = Array.isArray(parsed) ? parsed : parsed.quotes || [];
+        const updatedAt = Array.isArray(parsed) ? "" : parsed.updatedAt || "";
+        return renderBoard(quotes, updatedAt);
     } catch (e) {
         return (
             <div className="error">
@@ -617,6 +658,17 @@ font-size: 11px;
 
 .change.pct {
   margin-top: 4px;
+}
+
+.footer {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.18);
+  text-align: right;
+  font-size: 10px;
+  font-weight: 400;
+  letter-spacing: 0.02em;
+  color: rgba(255, 255, 255, 0.45);
 }
 
 .up {
