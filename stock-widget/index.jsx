@@ -336,14 +336,15 @@ except Exception:
 
 const liveScript = `
 set -euo pipefail
+exec 2>/dev/null
 
 STOCK_WIDGET_CACHE_DIR="$HOME/Library/Caches/uebersicht-stock-widget"
 mkdir -p "$STOCK_WIDGET_CACHE_DIR"
 
 fetch_url() {
-  curl --silent --show-error --fail --location \
+  curl --silent --fail --location \
     --connect-timeout 3 --max-time 6 \
-    "$1" || return 0
+    "$1" 2>/dev/null || return 0
 }
 
 is_cache_fresh() {
@@ -461,7 +462,7 @@ fetch_coinbase_spot() {
   if [ -n "$spot_date" ]; then
     url="$url?date=$spot_date"
   fi
-  curl -sf --connect-timeout 3 --max-time 6 "$url" || return 0
+  curl -sf --connect-timeout 3 --max-time 6 "$url" 2>/dev/null || return 0
 }
 
 TWSE_STOCK_CODES=${JSON.stringify(TWSE_STOCK_REQUEST_CODES.join("|"))}
@@ -474,8 +475,8 @@ if [ -f "$FINAL_CACHE_PATH" ]; then
   FINAL_CACHE_JSON=$(cat "$FINAL_CACHE_PATH")
 fi
 
-TWSE_STOCKS=$(curl -sf --connect-timeout 3 --max-time 6 "https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch=$TWSE_STOCK_CODES" || true)
-TWSE_INDEX=$(curl -sf --connect-timeout 3 --max-time 6 "https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch=$TWSE_INDEX_CODES" || true)
+TWSE_STOCKS=$(curl -sf --connect-timeout 3 --max-time 6 "https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch=$TWSE_STOCK_CODES" 2>/dev/null || true)
+TWSE_INDEX=$(curl -sf --connect-timeout 3 --max-time 6 "https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch=$TWSE_INDEX_CODES" 2>/dev/null || true)
 
 export QUOTE_DEFS_JSON=${JSON.stringify(JSON.stringify(QUOTE_DEFS))}
 export STOOQ_CODES_JSON=${JSON.stringify(JSON.stringify(STOOQ_CODES))}
