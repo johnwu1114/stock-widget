@@ -39,7 +39,7 @@ test("stooq parser falls back to cached row payload when live payload is rate li
     assert.equal(result.status, 0, result.stderr);
 
     const parsed = JSON.parse(result.stdout);
-    assert.match(parsed.updatedAt, /^\d{2}\/\d{2} \d{2}:\d{2}$/);
+    assert.match(parsed.updatedAt, /^\d{2}\/\d{2} \d{2}:\d{2}:\d{2}$/);
     assert.deepEqual(parsed.quotes, [
         {
             symbol: "VWRA.L",

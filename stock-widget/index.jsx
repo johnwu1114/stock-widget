@@ -314,7 +314,7 @@ try:
 
     if has_real:
         result = {
-            "updatedAt": datetime.now().strftime("%m/%d %H:%M"),
+            "updatedAt": datetime.now().strftime("%m/%d %H:%M:%S"),
             "quotes": quotes,
         }
         result_json = json.dumps(result, ensure_ascii=False)
@@ -337,14 +337,23 @@ except Exception:
 const liveScript = `
 set -euo pipefail
 
-STOCK_WIDGET_CACHE_DIR=/private/tmp/uebersicht-stock-widget-cache
+STOCK_WIDGET_CACHE_DIR="$HOME/Library/Caches/uebersicht-stock-widget"
 mkdir -p "$STOCK_WIDGET_CACHE_DIR"
 
 fetch_url() {
   curl --silent --show-error --fail --location \
-    --retry 2 --retry-delay 1 --retry-all-errors \
-    --connect-timeout 5 --max-time 15 \
+    --connect-timeout 3 --max-time 6 \
     "$1" || return 0
+}
+
+is_cache_fresh() {
+  local path=$1
+  local max_age=$2
+  [ -f "$path" ] || return 1
+  local now last
+  now=$(date +%s)
+  last=$(stat -f %m "$path" 2>/dev/null || echo 0)
+  [ $((now - last)) -lt "$max_age" ]
 }
 
 cache_key() {
@@ -413,6 +422,12 @@ is_stooq_row_usable() {
 
 fetch_stooq_row() {
   local code=$1
+  local cache
+  cache=$(stooq_cache_path row "$code")
+  if is_cache_fresh "$cache" 14400; then
+    cat "$cache"
+    return
+  fi
   local payload
   payload=$(fetch_url "https://stooq.com/q/l/?s=$code&i=d" || true)
   if is_stooq_row_usable "$payload"; then
@@ -423,6 +438,12 @@ fetch_stooq_row() {
 
 fetch_stooq_title() {
   local code=$1
+  local cache
+  cache=$(stooq_cache_path title "$code")
+  if is_cache_fresh "$cache" 14400; then
+    cat "$cache"
+    return
+  fi
   local html
   local title
   html=$(fetch_url "https://stooq.com/q/?s=$code" || true)
@@ -440,7 +461,7 @@ fetch_coinbase_spot() {
   if [ -n "$spot_date" ]; then
     url="$url?date=$spot_date"
   fi
-  curl -sf "$url" || return 0
+  curl -sf --connect-timeout 3 --max-time 6 "$url" || return 0
 }
 
 TWSE_STOCK_CODES=${JSON.stringify(TWSE_STOCK_REQUEST_CODES.join("|"))}
@@ -453,8 +474,8 @@ if [ -f "$FINAL_CACHE_PATH" ]; then
   FINAL_CACHE_JSON=$(cat "$FINAL_CACHE_PATH")
 fi
 
-TWSE_STOCKS=$(curl -sf "https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch=$TWSE_STOCK_CODES" || true)
-TWSE_INDEX=$(curl -sf "https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch=$TWSE_INDEX_CODES" || true)
+TWSE_STOCKS=$(curl -sf --connect-timeout 3 --max-time 6 "https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch=$TWSE_STOCK_CODES" || true)
+TWSE_INDEX=$(curl -sf --connect-timeout 3 --max-time 6 "https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch=$TWSE_INDEX_CODES" || true)
 
 export QUOTE_DEFS_JSON=${JSON.stringify(JSON.stringify(QUOTE_DEFS))}
 export STOOQ_CODES_JSON=${JSON.stringify(JSON.stringify(STOOQ_CODES))}
