@@ -15,7 +15,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 node --test stock-widget/index.test.mjs
 
 # 依測試名稱跑單一測試
-node --test --test-name-pattern="stooq parser falls back" stock-widget/index.test.mjs
+node --test --test-name-pattern="yahoo parser falls back" stock-widget/index.test.mjs
 
 # 檢視 widget 寫入的快取
 ls ~/Library/Caches/uebersicht-stock-widget/
@@ -29,24 +29,42 @@ ls ~/Library/Caches/uebersicht-stock-widget/
 
 整個 widget 是一條三段式 pipeline，全部都寫在 [stock-widget/index.jsx](stock-widget/index.jsx) 裡：
 
-1. **JS 載入時** — `QUOTE_DEFS`（symbol 清單）是唯一的真實來源。模組載入時，JS 用 template string 組出一段 bash 腳本，逐筆 splice 進 `export STOOQ_ROW_${i}=...`、`export COINBASE_CURRENT_${i}=...` 等行。組好的字串就是 `export const command`。
-2. **Bash 執行時** — Übersicht 每 `refreshFrequency`（15 分鐘）執行 heredoc。Bash 向三個上游抓資料：Stooq（每個 symbol 各別抓 HTML + CSV）、TWSE（`mis.twse.com.tw` 批次端點，抓台股與指數）、Coinbase（`/v2/prices/{pair}/spot` 抓今日與昨日）。每筆 fetch 都會在 `~/Library/Caches/uebersicht-stock-widget/` 下讀寫單純的純文字快取（放這裡而非 `/tmp` 是因為 macOS 開機會清 `/tmp`）。
-3. **Python normalizer** — bash 最後呼叫 `python3` 執行內嵌的 `PYTHON_NORMALIZER_SCRIPT`，所有 payload 都用環境變數傳入（`STOOQ_ROW_*`、`STOOQ_ROW_CACHE_*`、`TWSE_STOCKS`、`COINBASE_CURRENT_*` 等）。Python 解析各來源、用 `Decimal` + `ROUND_HALF_UP` 做格式化，最後輸出一個 `{symbol, price, change, changePct, direction}` 的 JSON array。
+1. **JS 載入時** — `QUOTE_DEFS`（symbol 清單）是唯一的真實來源。模組載入時，JS 用 template string 組出一段 bash 腳本，逐筆 splice 進 `export YAHOO_JSON_${i}=...`、`export COINBASE_CURRENT_${i}=...` 等行。組好的字串就是 `export const command`。
+2. **Bash 執行時** — Übersicht 每 `refreshFrequency`（15 分鐘）執行 heredoc。Bash 向三個上游抓資料：Yahoo Finance（`query1.finance.yahoo.com/v8/finance/chart/{symbol}`，每個 symbol 各別抓）、TWSE（`mis.twse.com.tw` 批次端點，抓台股與指數）、Coinbase（`/v2/prices/{pair}/spot` 抓今日與昨日）。每筆 fetch 都會在 `~/Library/Caches/uebersicht-stock-widget/` 下讀寫單純的純文字快取（放這裡而非 `/tmp` 是因為 macOS 開機會清 `/tmp`）。
+3. **Python normalizer** — bash 最後呼叫 `python3` 執行內嵌的 `PYTHON_NORMALIZER_SCRIPT`，所有 payload 都用環境變數傳入（`YAHOO_JSON_*`、`YAHOO_JSON_CACHE_*`、`TWSE_STOCKS`、`COINBASE_CURRENT_*` 等）。Python 解析各來源、用 `Decimal` + `ROUND_HALF_UP` 做格式化，最後輸出一個 `{symbol, price, change, changePct, direction}` 的 JSON array。
 
 `render({output})` 解析該 JSON，排版成固定的兩欄 grid（`COLUMN_SIZE = 6`）。若 `output` 為空（第一次 refresh、bash 還沒跑完）就用 `LIVE_PLACEHOLDER_QUOTES` 顯示 `--`。
 
 ### 新增/修改報價
 
 只改 `QUOTE_DEFS`。各 source 的 export 清單與 Python 環境變數佈局都是從這裡衍生的。每筆設定包含：
-- `source`：`stooq` | `twse_stock` | `twse_index` | `coinbase`
-- `code`：對應來源的代碼（例如 `vwra.uk`、`tse_t00.tw`、`BTC-USD`）
+- `source`：`yahoo` | `twse_stock` | `twse_index` | `coinbase`
+- `code`：對應來源的代碼（例如 `VWRA.L`、`^GSPC`、`tse_t00.tw`、`BTC-USD`）。Yahoo 的 code 會經 `encodeURIComponent` 進 URL，所以 `^GSPC` 這種可以直接寫。
 - 可選的 `priceDigits` / `changeDigits` / `pctDigits`（預設 2）
 
 Grid 預期剛好 `2 * COLUMN_SIZE` = 12 筆 — 若改變數量需一併調整 `COLUMN_SIZE`。
 
-### Stooq fallback 行為（重要，不要拆掉）
+### Yahoo 的 User-Agent（踩過雷，不要「改良」）
 
-Stooq 經常觸發每日上限，回傳 `"Exceeded the daily hits limit"` 之類的 HTML。`is_stooq_row_usable`（bash 與 Python 兩邊都有實作）會偵測這個訊號，`pick_payload` 會 fallback 到上次成功 fetch 的快取 row/title。**不要把這段 fallback 簡化掉** — 沒有它，每日額度用完之後 widget 就會全部顯示 `--`。成功 fetch 時透過 `write_stooq_cache` 更新快取。
+`BROWSER_USER_AGENT` 必須是樸素的 `Mozilla/5.0`。實測（2026-08-04）：
+
+| UA | 結果 |
+| --- | --- |
+| `Mozilla/5.0` | 200，連打 7 個 symbol 也不會被限流 |
+| curl 預設（不帶 `--user-agent`） | 429 Too Many Requests |
+| 完整 Chrome UA 字串 | 429 — Yahoo 顯然會檢查配套的 `sec-ch-ua` 標頭，缺了就擋 |
+
+把它換成「比較真實」的 UA 會讓 7 筆報價全部變 `--`，而且因為訊號是 429，看起來很像 IP 被限流，會往錯誤方向查。
+
+### Yahoo fallback 行為（重要，不要拆掉）
+
+`is_yahoo_payload_usable`（bash 與 Python 兩邊都有實作）檢查 payload 是否含可解析的 `regularMarketPrice`。bash 端只有在通過檢查時才 `write_market_cache`，Python 端 `pick_payload` 在 live payload 不可用時 fallback 到 `YAHOO_JSON_CACHE_*`（快取讀取的 export 行排在 fetch 之前，確保拿到的是上一次成功的值）。**不要把這段 fallback 簡化掉** — 沒有它，Yahoo 一抽風 widget 就整片 `--`。
+
+漲跌是自己算的：價格取 `meta.regularMarketPrice`，昨收取 `indicators.quote[0].close` 陣列中**倒數第二個非 null 值**（`meta` 沒有 `previousClose`，而 `chartPreviousClose` 是整段 range 的起點、不是昨收 — 用它會算出 5 天的漲幅）。
+
+### Coinbase 的「昨日」必須用 UTC 算
+
+`COINBASE_PREV_DATE` 用 `datetime.now(timezone.utc)` 而非 `date.today()`。Coinbase 的 `?date=` 是按 UTC 日索引的，台灣是 UTC+8，所以若用本地日期，在本地 00:00–08:00 這段時間算出來的「昨天」在 UTC 仍是尚未結束的「今天」——查到的 spot 幾乎等於現價，三筆 Coinbase 報價的漲跌會全部顯示成 `+0.00%`（2026-08-04 修）。
 
 ## 測試注意事項
 

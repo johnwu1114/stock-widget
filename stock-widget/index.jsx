@@ -1,15 +1,15 @@
 export const refreshFrequency = 900000;
 const COLUMN_SIZE = 6;
 const QUOTE_DEFS = [
-    { symbol: "VWRA.L", source: "stooq", code: "vwra.uk" },
-    { symbol: "USSC.L", source: "stooq", code: "ussc.uk" },
-    { symbol: "AVDV", source: "stooq", code: "avdv.us" },
-    { symbol: "AVES", source: "stooq", code: "aves.us" },
-    { symbol: "AGGU.L", source: "stooq", code: "aggu.uk" },
-    { symbol: "IB01.L", source: "stooq", code: "ib01.uk" },
+    { symbol: "VWRA.L", source: "yahoo", code: "VWRA.L" },
+    { symbol: "USSC.L", source: "yahoo", code: "USSC.L" },
+    { symbol: "AVDV", source: "yahoo", code: "AVDV" },
+    { symbol: "AVES", source: "yahoo", code: "AVES" },
+    { symbol: "AGGU.L", source: "yahoo", code: "AGGU.L" },
+    { symbol: "IB01.L", source: "yahoo", code: "IB01.L" },
     { symbol: "TWII", source: "twse_index", code: "tse_t00.tw", priceDigits: 0, changeDigits: 2 },
     { symbol: "0050.TW", source: "twse_stock", code: "0050.tw" },
-    { symbol: "S&P500", source: "stooq", code: "^spx", priceDigits: 0, changeDigits: 2 },
+    { symbol: "S&P500", source: "yahoo", code: "^GSPC", priceDigits: 0, changeDigits: 2 },
     { symbol: "BTC/USD", source: "coinbase", code: "BTC-USD", priceDigits: 0, changeDigits: 0 },
     { symbol: "ETH/USD", source: "coinbase", code: "ETH-USD", priceDigits: 0, changeDigits: 2 },
     { symbol: "USD/TWD", source: "coinbase", code: "USD-TWD" },
@@ -21,7 +21,7 @@ const sourceCodes = QUOTE_DEFS.reduce((groups, quote) => {
     return groups;
 }, {});
 
-const STOOQ_CODES = sourceCodes.stooq || [];
+const YAHOO_CODES = sourceCodes.yahoo || [];
 const TWSE_STOCK_CODES = sourceCodes.twse_stock || [];
 const TWSE_INDEX_CODES = sourceCodes.twse_index || [];
 const COINBASE_CODES = sourceCodes.coinbase || [];
@@ -35,17 +35,12 @@ const LIVE_PLACEHOLDER_QUOTES = QUOTE_DEFS.map(({ symbol }) => ({
     changePct: "--",
     direction: "down",
 }));
-const STOOQ_ROW_FETCH_EXPORTS = STOOQ_CODES.map(
-    (code, index) => `export STOOQ_ROW_${index}="$(fetch_stooq_row ${JSON.stringify(code)})"`,
+const YAHOO_FETCH_EXPORTS = YAHOO_CODES.map(
+    (code, index) =>
+        `export YAHOO_JSON_${index}="$(fetch_yahoo ${JSON.stringify(code)} ${JSON.stringify(encodeURIComponent(code))})"`,
 ).join("\n");
-const STOOQ_TITLE_FETCH_EXPORTS = STOOQ_CODES.map(
-    (code, index) => `export STOOQ_TITLE_${index}="$(fetch_stooq_title ${JSON.stringify(code)})"`,
-).join("\n");
-const STOOQ_ROW_CACHE_EXPORTS = STOOQ_CODES.map(
-    (code, index) => `export STOOQ_ROW_CACHE_${index}="$(read_stooq_cache row ${JSON.stringify(code)})"`,
-).join("\n");
-const STOOQ_TITLE_CACHE_EXPORTS = STOOQ_CODES.map(
-    (code, index) => `export STOOQ_TITLE_CACHE_${index}="$(read_stooq_cache title ${JSON.stringify(code)})"`,
+const YAHOO_CACHE_EXPORTS = YAHOO_CODES.map(
+    (code, index) => `export YAHOO_JSON_CACHE_${index}="$(read_market_cache ${JSON.stringify(`yahoo-${code}`)})"`,
 ).join("\n");
 const COINBASE_CURRENT_FETCH_EXPORTS = COINBASE_CODES.map(
     (code, index) => `export COINBASE_CURRENT_${index}="$(fetch_coinbase_spot ${JSON.stringify(code)})"`,
@@ -57,12 +52,11 @@ const LIVE_PLACEHOLDER_JSON = JSON.stringify({ updatedAt: "", quotes: LIVE_PLACE
 const PYTHON_NORMALIZER_SCRIPT = `
 import json
 import os
-import re
 from datetime import datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 quote_defs = json.loads(os.environ.get("QUOTE_DEFS_JSON", "[]"))
-stooq_codes = json.loads(os.environ.get("STOOQ_CODES_JSON", "[]"))
+yahoo_codes = json.loads(os.environ.get("YAHOO_CODES_JSON", "[]"))
 coinbase_codes = json.loads(os.environ.get("COINBASE_CODES_JSON", "[]"))
 
 def placeholder(symbol):
@@ -133,15 +127,24 @@ def load_json(payload):
         except json.JSONDecodeError:
             return None
 
-def is_stooq_row_usable(payload):
-    row = (payload or "").strip()
-    if not row:
+def yahoo_result(payload):
+    parsed = load_json(payload)
+    if not isinstance(parsed, dict):
+        return None
+
+    results = (parsed.get("chart") or {}).get("result") or []
+    if not results or not isinstance(results[0], dict):
+        return None
+
+    return results[0]
+
+def is_yahoo_payload_usable(payload):
+    result = yahoo_result(payload)
+    if not result:
         return False
-    lowered = row.lower()
-    if "exceeded the daily hits limit" in lowered or "the data has been hidden" in lowered:
-        return False
-    columns = [column.strip() for column in row.split(",")]
-    return len(columns) >= 7
+
+    meta = result.get("meta") or {}
+    return to_decimal(meta.get("regularMarketPrice")) is not None
 
 def pick_payload(primary_payload, cached_payload, validator=None):
     if validator is None:
@@ -168,29 +171,34 @@ def build_quote(quote_def, price, change, pct):
         "direction": to_direction(change),
     }
 
-def parse_stooq(quote_def, row_payload, title_payload):
-    row = pick_payload(row_payload, stooq_cached_rows.get(quote_def["code"], ""), is_stooq_row_usable).strip()
-    title = pick_payload(title_payload, stooq_cached_titles.get(quote_def["code"], "")).strip()
-    if not row or not title:
+def yahoo_previous_close(result):
+    quotes = (result.get("indicators") or {}).get("quote") or []
+    if not quotes or not isinstance(quotes[0], dict):
+        return None
+
+    closes = [
+        value
+        for value in (to_decimal(raw) for raw in (quotes[0].get("close") or []))
+        if value is not None
+    ]
+    if len(closes) < 2:
+        return None
+
+    return closes[-2]
+
+def parse_yahoo(quote_def, payload, cached_payload):
+    result = yahoo_result(pick_payload(payload, cached_payload, is_yahoo_payload_usable))
+    if not result:
         return placeholder(quote_def["symbol"])
 
-    columns = [column.strip() for column in row.split(",")]
-    if len(columns) < 7:
+    current_price = to_decimal((result.get("meta") or {}).get("regularMarketPrice"))
+    previous_close = yahoo_previous_close(result)
+    if current_price is None or previous_close is None or previous_close == 0:
         return placeholder(quote_def["symbol"])
 
-    close_value = to_decimal(columns[6])
-    pct_match = re.search(r"\\(([+-]?\\d+(?:\\.\\d+)?)%\\)", title)
-    pct_value = to_decimal(pct_match.group(1) if pct_match else None)
-    if close_value is None or pct_value is None:
-        return placeholder(quote_def["symbol"])
-
-    denominator = Decimal("100") + pct_value
-    if denominator == 0:
-        return placeholder(quote_def["symbol"])
-
-    previous_close = (close_value * Decimal("100")) / denominator
-    change_value = close_value - previous_close
-    return build_quote(quote_def, close_value, change_value, pct_value)
+    change_value = current_price - previous_close
+    pct_value = (change_value / previous_close) * Decimal("100")
+    return build_quote(quote_def, current_price, change_value, pct_value)
 
 def find_twse_entry(payload, code):
     parsed = load_json(payload)
@@ -254,21 +262,13 @@ def parse_coinbase(quote_def, current_payload, previous_payload):
     pct_value = (change_value / previous_value) * Decimal("100")
     return build_quote(quote_def, current_value, change_value, pct_value)
 
-stooq_rows = {
-    code: os.environ.get(f"STOOQ_ROW_{index}", "")
-    for index, code in enumerate(stooq_codes)
+yahoo_payloads = {
+    code: os.environ.get(f"YAHOO_JSON_{index}", "")
+    for index, code in enumerate(yahoo_codes)
 }
-stooq_titles = {
-    code: os.environ.get(f"STOOQ_TITLE_{index}", "")
-    for index, code in enumerate(stooq_codes)
-}
-stooq_cached_rows = {
-    code: os.environ.get(f"STOOQ_ROW_CACHE_{index}", "")
-    for index, code in enumerate(stooq_codes)
-}
-stooq_cached_titles = {
-    code: os.environ.get(f"STOOQ_TITLE_CACHE_{index}", "")
-    for index, code in enumerate(stooq_codes)
+yahoo_cached_payloads = {
+    code: os.environ.get(f"YAHOO_JSON_CACHE_{index}", "")
+    for index, code in enumerate(yahoo_codes)
 }
 coinbase_current = {
     code: os.environ.get(f"COINBASE_CURRENT_{index}", "")
@@ -286,11 +286,11 @@ try:
 
     for quote_def in quote_defs:
         try:
-            if quote_def["source"] == "stooq":
-                quote = parse_stooq(
+            if quote_def["source"] == "yahoo":
+                quote = parse_yahoo(
                     quote_def,
-                    stooq_rows.get(quote_def["code"], ""),
-                    stooq_titles.get(quote_def["code"], ""),
+                    yahoo_payloads.get(quote_def["code"], ""),
+                    yahoo_cached_payloads.get(quote_def["code"], ""),
                 )
             elif quote_def["source"] == "twse_stock":
                 quote = parse_twse_stock(quote_def, twse_stocks_payload)
@@ -341,20 +341,16 @@ exec 2>/dev/null
 STOCK_WIDGET_CACHE_DIR="$HOME/Library/Caches/uebersicht-stock-widget"
 mkdir -p "$STOCK_WIDGET_CACHE_DIR"
 
+# Yahoo rejects curl's default UA with 429, and also rejects a full Chrome UA
+# string unless the matching sec-ch-ua headers come with it. Bare "Mozilla/5.0"
+# is the one that gets served. Do not "improve" this into a realistic UA.
+BROWSER_USER_AGENT="Mozilla/5.0"
+
 fetch_url() {
   curl --silent --fail --location \
+    --user-agent "$BROWSER_USER_AGENT" \
     --connect-timeout 3 --max-time 6 \
     "$1" 2>/dev/null || return 0
-}
-
-is_cache_fresh() {
-  local path=$1
-  local max_age=$2
-  [ -f "$path" ] || return 1
-  local now last
-  now=$(date +%s)
-  last=$(stat -f %m "$path" 2>/dev/null || echo 0)
-  [ $((now - last)) -lt "$max_age" ]
 }
 
 cache_key() {
@@ -364,12 +360,6 @@ cache_key() {
 cache_path() {
   local key=$1
   printf '%s/%s.txt' "$STOCK_WIDGET_CACHE_DIR" "$(cache_key "$key")"
-}
-
-stooq_cache_path() {
-  local kind=$1
-  local code=$2
-  cache_path "$kind-$code"
 }
 
 read_market_cache() {
@@ -390,68 +380,23 @@ write_market_cache() {
   printf '%s' "$payload" > "$path"
 }
 
-read_stooq_cache() {
-  local kind=$1
-  local code=$2
-  local path
-  path=$(stooq_cache_path "$kind" "$code")
-  if [ -f "$path" ]; then
-    cat "$path"
-  fi
-}
-
-write_stooq_cache() {
-  local kind=$1
-  local code=$2
-  local payload=$3
-  local path
-  path=$(stooq_cache_path "$kind" "$code")
-  [ -n "$payload" ] || return 0
-  printf '%s' "$payload" > "$path"
-}
-
-is_stooq_row_usable() {
+is_yahoo_payload_usable() {
   local payload=\${1-}
   [ -n "$payload" ] || return 1
   case "$payload" in
-    *"Exceeded the daily hits limit"*|*"The data has been hidden"*)
-      return 1
-      ;;
+    *'"regularMarketPrice"'*) return 0 ;;
   esac
-  [[ "$payload" == *,*,*,*,*,*,* ]]
+  return 1
 }
 
-fetch_stooq_row() {
+fetch_yahoo() {
   local code=$1
-  local cache
-  cache=$(stooq_cache_path row "$code")
-  if is_cache_fresh "$cache" 14400; then
-    cat "$cache"
-    return
-  fi
+  local encoded=$2
   local payload
-  payload=$(fetch_url "https://stooq.com/q/l/?s=$code&i=d" || true)
-  if is_stooq_row_usable "$payload"; then
-    write_stooq_cache row "$code" "$payload"
+  payload=$(fetch_url "https://query1.finance.yahoo.com/v8/finance/chart/$encoded?interval=1d&range=5d" || true)
+  if is_yahoo_payload_usable "$payload"; then
+    write_market_cache "yahoo-$code" "$payload"
     printf '%s' "$payload"
-  fi
-}
-
-fetch_stooq_title() {
-  local code=$1
-  local cache
-  cache=$(stooq_cache_path title "$code")
-  if is_cache_fresh "$cache" 14400; then
-    cat "$cache"
-    return
-  fi
-  local html
-  local title
-  html=$(fetch_url "https://stooq.com/q/?s=$code" || true)
-  title=$(printf '%s' "$html" | perl -0ne 'print $1 if /<title>(.*?)<\\/title>/si' || true)
-  if [ -n "$title" ]; then
-    write_stooq_cache title "$code" "$title"
-    printf '%s' "$title"
   fi
 }
 
@@ -467,7 +412,9 @@ fetch_coinbase_spot() {
 
 TWSE_STOCK_CODES=${JSON.stringify(TWSE_STOCK_REQUEST_CODES.join("|"))}
 TWSE_INDEX_CODES=${JSON.stringify(TWSE_INDEX_CODES.join("|"))}
-COINBASE_PREV_DATE=$(python3 -c "from datetime import date, timedelta; print((date.today() - timedelta(days=1)).isoformat())")
+# Must be UTC: Coinbase indexes ?date= by UTC day, so using the local date would
+# ask for a day that has not closed yet whenever it is 00:00-08:00 in Taiwan.
+COINBASE_PREV_DATE=$(python3 -c "from datetime import datetime, timedelta, timezone; print((datetime.now(timezone.utc) - timedelta(days=1)).date().isoformat())")
 LIVE_PLACEHOLDER_JSON=${JSON.stringify(LIVE_PLACEHOLDER_JSON)}
 FINAL_CACHE_PATH="$STOCK_WIDGET_CACHE_DIR/final.json"
 FINAL_CACHE_JSON=""
@@ -479,12 +426,10 @@ TWSE_STOCKS=$(curl -sf --connect-timeout 3 --max-time 6 "https://mis.twse.com.tw
 TWSE_INDEX=$(curl -sf --connect-timeout 3 --max-time 6 "https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch=$TWSE_INDEX_CODES" 2>/dev/null || true)
 
 export QUOTE_DEFS_JSON=${JSON.stringify(JSON.stringify(QUOTE_DEFS))}
-export STOOQ_CODES_JSON=${JSON.stringify(JSON.stringify(STOOQ_CODES))}
+export YAHOO_CODES_JSON=${JSON.stringify(JSON.stringify(YAHOO_CODES))}
 export COINBASE_CODES_JSON=${JSON.stringify(JSON.stringify(COINBASE_CODES))}
-${STOOQ_ROW_FETCH_EXPORTS}
-${STOOQ_TITLE_FETCH_EXPORTS}
-${STOOQ_ROW_CACHE_EXPORTS}
-${STOOQ_TITLE_CACHE_EXPORTS}
+${YAHOO_CACHE_EXPORTS}
+${YAHOO_FETCH_EXPORTS}
 ${COINBASE_CURRENT_FETCH_EXPORTS}
 ${COINBASE_PREV_FETCH_EXPORTS}
 export TWSE_STOCKS
