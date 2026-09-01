@@ -1,7 +1,7 @@
 export const refreshFrequency = 900000;
 const COLUMN_SIZE = 6;
 const QUOTE_DEFS = [
-    { symbol: "VWRA.L", source: "yahoo", code: "VWRA.L" },
+    { symbol: "VALU", source: "yahoo", code: "VALU" },
     { symbol: "USSC.L", source: "yahoo", code: "USSC.L" },
     { symbol: "AVDV", source: "yahoo", code: "AVDV" },
     { symbol: "AVES", source: "yahoo", code: "AVES" },
