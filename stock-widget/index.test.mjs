@@ -163,7 +163,7 @@ test("yahoo parser emits a placeholder when neither live nor cached payload is u
     });
 });
 
-test("single-digit prices are formatted to three decimals", () => {
+test("single-digit prices format price and change to three decimals", () => {
     const result = runNormalizer({
         QUOTE_DEFS_JSON: JSON.stringify([
             { symbol: "AGGU.L", source: "yahoo", code: "AGGU.L" },
@@ -185,6 +185,7 @@ test("single-digit prices are formatted to three decimals", () => {
     assert.equal(result.status, 0, result.stderr);
     const quote = JSON.parse(result.stdout).quotes[0];
     assert.equal(quote.price, "5.432");
+    assert.equal(quote.change, "+0.032");
 });
 
 test("yahoo parser honours per-quote digit overrides", () => {

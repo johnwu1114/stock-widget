@@ -106,8 +106,8 @@ def format_pct(value, digits=2):
     sign = "-" if decimal_value < 0 else "+"
     return f"{sign}{format_num(abs(decimal_value), digits)}%"
 
-def default_price_digits(value):
-    decimal_value = to_decimal(value)
+def default_digits(price):
+    decimal_value = to_decimal(price)
     if decimal_value is None:
         return 2
     return 3 if abs(decimal_value) < 10 else 2
@@ -162,8 +162,9 @@ def pick_payload(primary_payload, cached_payload, validator=None):
     return primary_payload or cached_payload
 
 def build_quote(quote_def, price, change, pct):
-    price_digits = quote_def.get("priceDigits", default_price_digits(price))
-    change_digits = quote_def.get("changeDigits", 2)
+    digits = default_digits(price)
+    price_digits = quote_def.get("priceDigits", digits)
+    change_digits = quote_def.get("changeDigits", digits)
     pct_digits = quote_def.get("pctDigits", 2)
 
     if any(to_decimal(value) is None for value in (price, change, pct)):
