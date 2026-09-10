@@ -163,6 +163,30 @@ test("yahoo parser emits a placeholder when neither live nor cached payload is u
     });
 });
 
+test("single-digit prices are formatted to three decimals", () => {
+    const result = runNormalizer({
+        QUOTE_DEFS_JSON: JSON.stringify([
+            { symbol: "AGGU.L", source: "yahoo", code: "AGGU.L" },
+        ]),
+        YAHOO_CODES_JSON: JSON.stringify(["AGGU.L"]),
+        YAHOO_JSON_0: JSON.stringify({
+            chart: {
+                result: [
+                    {
+                        meta: { symbol: "AGGU.L", regularMarketPrice: 5.4321 },
+                        indicators: { quote: [{ close: [5.3, 5.4, 5.4321] }] },
+                    },
+                ],
+            },
+        }),
+        YAHOO_JSON_CACHE_0: "",
+    });
+
+    assert.equal(result.status, 0, result.stderr);
+    const quote = JSON.parse(result.stdout).quotes[0];
+    assert.equal(quote.price, "5.432");
+});
+
 test("yahoo parser honours per-quote digit overrides", () => {
     const result = runNormalizer({
         QUOTE_DEFS_JSON: JSON.stringify([

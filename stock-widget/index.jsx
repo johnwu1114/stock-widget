@@ -1,7 +1,7 @@
 export const refreshFrequency = 900000;
 const COLUMN_SIZE = 6;
 const QUOTE_DEFS = [
-    { symbol: "VALU", source: "yahoo", code: "VALU" },
+    { symbol: "VALU.L", source: "yahoo", code: "VALU.L" },
     { symbol: "USSC.L", source: "yahoo", code: "USSC.L" },
     { symbol: "AVDV", source: "yahoo", code: "AVDV" },
     { symbol: "AVES", source: "yahoo", code: "AVES" },
@@ -106,6 +106,12 @@ def format_pct(value, digits=2):
     sign = "-" if decimal_value < 0 else "+"
     return f"{sign}{format_num(abs(decimal_value), digits)}%"
 
+def default_price_digits(value):
+    decimal_value = to_decimal(value)
+    if decimal_value is None:
+        return 2
+    return 3 if abs(decimal_value) < 10 else 2
+
 def to_direction(value):
     decimal_value = to_decimal(value)
     return "down" if decimal_value is not None and decimal_value < 0 else "up"
@@ -156,7 +162,7 @@ def pick_payload(primary_payload, cached_payload, validator=None):
     return primary_payload or cached_payload
 
 def build_quote(quote_def, price, change, pct):
-    price_digits = quote_def.get("priceDigits", 2)
+    price_digits = quote_def.get("priceDigits", default_price_digits(price))
     change_digits = quote_def.get("changeDigits", 2)
     pct_digits = quote_def.get("pctDigits", 2)
 
@@ -460,11 +466,11 @@ const renderQuote = (quote) => (
                 <span className="price">{quote.price}</span>
             </div>
             <div className="delta-wrap">
-                <div className={`change ${quote.direction}`}>
-                    {quote.change}
-                </div>
                 <div className={`change pct ${quote.direction}`}>
                     {quote.changePct}
+                </div>
+                <div className={`change ${quote.direction}`}>
+                    {quote.change}
                 </div>
             </div>
         </div>
@@ -623,7 +629,7 @@ font-size: 11px;
   font-variant-numeric: tabular-nums;
 }
 
-.change.pct {
+.change + .change {
   margin-top: 4px;
 }
 
