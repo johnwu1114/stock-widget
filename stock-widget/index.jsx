@@ -7,7 +7,7 @@ const QUOTE_DEFS = [
     { symbol: "AVES", source: "yahoo", code: "AVES" },
     { symbol: "AGGU.L", source: "yahoo", code: "AGGU.L" },
     { symbol: "IB01.L", source: "yahoo", code: "IB01.L" },
-    { symbol: "TWII", source: "twse_index", code: "tse_t00.tw", priceDigits: 0, changeDigits: 2 },
+    { symbol: "TWII", source: "twse_index", code: "tse_t00.tw", nightFutures: "TXF", nightSymbol: "TWII 夜", priceDigits: 0, changeDigits: 2 },
     { symbol: "0050.TW", source: "twse_stock", code: "0050.tw" },
     { symbol: "S&P500", source: "yahoo", code: "^GSPC", priceDigits: 0, changeDigits: 2 },
     { symbol: "BTC/USD", source: "coinbase", code: "BTC-USD", priceDigits: 0, changeDigits: 0 },
@@ -25,6 +25,7 @@ const YAHOO_CODES = sourceCodes.yahoo || [];
 const TWSE_STOCK_CODES = sourceCodes.twse_stock || [];
 const TWSE_INDEX_CODES = sourceCodes.twse_index || [];
 const COINBASE_CODES = sourceCodes.coinbase || [];
+const TAIFEX_NIGHT_CIDS = [...new Set(QUOTE_DEFS.map((quote) => quote.nightFutures).filter(Boolean))];
 const TWSE_STOCK_REQUEST_CODES = TWSE_STOCK_CODES.map((code) =>
     code.includes("_") ? code : `tse_${code}`,
 );
@@ -47,6 +48,9 @@ const COINBASE_CURRENT_FETCH_EXPORTS = COINBASE_CODES.map(
 ).join("\n");
 const COINBASE_PREV_FETCH_EXPORTS = COINBASE_CODES.map(
     (code, index) => `export COINBASE_PREV_${index}="$(fetch_coinbase_spot ${JSON.stringify(code)} "$COINBASE_PREV_DATE")"`,
+).join("\n");
+const TAIFEX_NIGHT_FETCH_EXPORTS = TAIFEX_NIGHT_CIDS.map(
+    (cid) => `export TAIFEX_NIGHT_${cid}="$(fetch_taifex_night ${JSON.stringify(cid)})"`,
 ).join("\n");
 const LIVE_PLACEHOLDER_JSON = JSON.stringify({ updatedAt: "", quotes: LIVE_PLACEHOLDER_QUOTES });
 const PYTHON_NORMALIZER_SCRIPT = `
@@ -240,8 +244,44 @@ def parse_twse_stock(quote_def, payload):
     pct_value = (change_value / previous_close) * Decimal("100")
     return build_quote(quote_def, current_price, change_value, pct_value)
 
-def parse_twse_index(quote_def, payload):
+def find_taifex_near_month(payload):
+    parsed = load_json(payload)
+    if not isinstance(parsed, dict):
+        return None
+
+    # 清單依到期月排序：第一筆是現貨（SymbolID 以 -P 結尾），接著第一筆期貨就是近月。
+    for entry in (parsed.get("RtData") or {}).get("QuoteList") or []:
+        if isinstance(entry, dict) and not str(entry.get("SymbolID") or "").endswith("-P"):
+            return entry
+
+    return None
+
+def parse_taifex_night(quote_def, payload, spot_date):
+    entry = find_taifex_near_month(payload)
+    if not entry:
+        return None
+
+    # 夜盤的 CDate 是它接續的日盤交易日（週五夜盤跨到週六凌晨仍標週五）；
+    # 比現貨日期舊代表新的日盤已開始，改回顯示現貨。
+    night_date = (entry.get("CDate") or "").strip()
+    if not night_date or (spot_date and night_date < spot_date):
+        return None
+
+    last_price = to_decimal(entry.get("CLastPrice"))
+    ref_price = to_decimal(entry.get("CRefPrice"))
+    if not last_price or not ref_price:
+        return None
+
+    change_value = last_price - ref_price
+    pct_value = (change_value / ref_price) * Decimal("100")
+    night_def = dict(quote_def, symbol=quote_def.get("nightSymbol", quote_def["symbol"]))
+    return build_quote(night_def, last_price, change_value, pct_value)
+
+def parse_twse_index(quote_def, payload, night_payload=""):
     entry = find_twse_entry(payload, quote_def["code"])
+    night_quote = parse_taifex_night(quote_def, night_payload, ((entry or {}).get("d") or "").strip())
+    if night_quote:
+        return night_quote
     if not entry:
         return placeholder(quote_def["symbol"])
 
@@ -287,6 +327,11 @@ coinbase_previous = {
 }
 twse_stocks_payload = os.environ.get("TWSE_STOCKS", "")
 twse_index_payload = os.environ.get("TWSE_INDEX", "")
+taifex_night_payloads = {
+    quote_def["nightFutures"]: os.environ.get(f"TAIFEX_NIGHT_{quote_def['nightFutures']}", "")
+    for quote_def in quote_defs
+    if quote_def.get("nightFutures")
+}
 
 try:
     quotes = []
@@ -302,7 +347,11 @@ try:
             elif quote_def["source"] == "twse_stock":
                 quote = parse_twse_stock(quote_def, twse_stocks_payload)
             elif quote_def["source"] == "twse_index":
-                quote = parse_twse_index(quote_def, twse_index_payload)
+                quote = parse_twse_index(
+                    quote_def,
+                    twse_index_payload,
+                    taifex_night_payloads.get(quote_def.get("nightFutures"), ""),
+                )
             elif quote_def["source"] == "coinbase":
                 quote = parse_coinbase(
                     quote_def,
@@ -417,6 +466,15 @@ fetch_coinbase_spot() {
   curl -sf --connect-timeout 3 --max-time 6 "$url" 2>/dev/null || return 0
 }
 
+# MarketType 1 = 夜盤；回傳該商品所有到期月，近月由 Python 挑。
+fetch_taifex_night() {
+  local cid=$1
+  curl -sf --connect-timeout 3 --max-time 6 \
+    -H 'Content-Type: application/json' \
+    -d '{"MarketType":"1","SymbolType":"F","KindID":"1","CID":"'"$cid"'"}' \
+    "https://mis.taifex.com.tw/futures/api/getQuoteList" 2>/dev/null || return 0
+}
+
 TWSE_STOCK_CODES=${JSON.stringify(TWSE_STOCK_REQUEST_CODES.join("|"))}
 TWSE_INDEX_CODES=${JSON.stringify(TWSE_INDEX_CODES.join("|"))}
 # Must be UTC: Coinbase indexes ?date= by UTC day, so using the local date would
@@ -439,6 +497,7 @@ ${YAHOO_CACHE_EXPORTS}
 ${YAHOO_FETCH_EXPORTS}
 ${COINBASE_CURRENT_FETCH_EXPORTS}
 ${COINBASE_PREV_FETCH_EXPORTS}
+${TAIFEX_NIGHT_FETCH_EXPORTS}
 export TWSE_STOCKS
 export TWSE_INDEX
 export LIVE_PLACEHOLDER_JSON

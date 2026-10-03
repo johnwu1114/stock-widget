@@ -188,6 +188,97 @@ test("single-digit prices format price and change to three decimals", () => {
     assert.equal(quote.change, "+0.032");
 });
 
+const TWII_DEF = {
+    symbol: "TWII",
+    source: "twse_index",
+    code: "tse_t00.tw",
+    nightFutures: "TXF",
+    nightSymbol: "TWII 夜",
+    priceDigits: 0,
+    changeDigits: 2,
+};
+
+const twseIndexPayload = (date) =>
+    JSON.stringify({
+        msgArray: [{ c: "t00", ch: "t00.tw", d: date, y: "48353.49", z: "48475.74" }],
+        rtcode: "0000",
+    });
+
+const taifexNightPayload = (date, nearMonthLastPrice = "49346.00") =>
+    JSON.stringify({
+        RtCode: "0",
+        RtData: {
+            QuoteList: [
+                { SymbolID: "TXF-P", CLastPrice: "", CRefPrice: "48475.74", CDate: date },
+                { SymbolID: "TXFJ6-M", CLastPrice: nearMonthLastPrice, CRefPrice: "48669.00", CDate: date },
+                { SymbolID: "TXFK6-M", CLastPrice: "49509.00", CRefPrice: "48840.00", CDate: date },
+            ],
+        },
+    });
+
+const runTwii = (env) =>
+    runNormalizer({
+        QUOTE_DEFS_JSON: JSON.stringify([TWII_DEF]),
+        YAHOO_CODES_JSON: JSON.stringify([]),
+        ...env,
+    });
+
+const TWII_SPOT_QUOTE = {
+    symbol: "TWII",
+    price: "48,476",
+    change: "+122.25",
+    changePct: "+0.25%",
+    direction: "up",
+};
+
+test("twse index switches to the near-month night futures once the night session is newer", () => {
+    const result = runTwii({
+        TWSE_INDEX: twseIndexPayload("20261002"),
+        TAIFEX_NIGHT_TXF: taifexNightPayload("20261002"),
+    });
+
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout).quotes[0], {
+        symbol: "TWII 夜",
+        price: "49,346",
+        change: "+677.00",
+        changePct: "+1.39%",
+        direction: "up",
+    });
+});
+
+test("twse index goes back to spot once a new day session has started", () => {
+    const result = runTwii({
+        TWSE_INDEX: twseIndexPayload("20261005"),
+        TAIFEX_NIGHT_TXF: taifexNightPayload("20261002"),
+    });
+
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout).quotes[0], TWII_SPOT_QUOTE);
+});
+
+test("twse index stays on spot when the night fetch fails", () => {
+    const result = runTwii({
+        TWSE_INDEX: twseIndexPayload("20261002"),
+        TAIFEX_NIGHT_TXF: "",
+    });
+
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout).quotes[0], TWII_SPOT_QUOTE);
+});
+
+test("twse index stays on spot while the near-month night contract has no trade yet", () => {
+    for (const lastPrice of ["", "0.00"]) {
+        const result = runTwii({
+            TWSE_INDEX: twseIndexPayload("20261005"),
+            TAIFEX_NIGHT_TXF: taifexNightPayload("20261005", lastPrice),
+        });
+
+        assert.equal(result.status, 0, result.stderr);
+        assert.deepEqual(JSON.parse(result.stdout).quotes[0], TWII_SPOT_QUOTE, `CLastPrice=${JSON.stringify(lastPrice)}`);
+    }
+});
+
 test("yahoo parser honours per-quote digit overrides", () => {
     const result = runNormalizer({
         QUOTE_DEFS_JSON: JSON.stringify([

@@ -30,7 +30,13 @@ ls ~/Library/Caches/uebersicht-stock-widget/
 整個 widget 是一條三段式 pipeline，全部都寫在 [stock-widget/index.jsx](stock-widget/index.jsx) 裡：
 
 1. **JS 載入時** — `QUOTE_DEFS`（symbol 清單）是唯一的真實來源。模組載入時，JS 用 template string 組出一段 bash 腳本，逐筆 splice 進 `export YAHOO_JSON_${i}=...`、`export COINBASE_CURRENT_${i}=...` 等行。組好的字串就是 `export const command`。
-2. **Bash 執行時** — Übersicht 每 `refreshFrequency`（15 分鐘）執行 heredoc。Bash 向三個上游抓資料：Yahoo Finance（`query1.finance.yahoo.com/v8/finance/chart/{symbol}`，每個 symbol 各別抓）、TWSE（`mis.twse.com.tw` 批次端點，抓台股與指數）、Coinbase（`/v2/prices/{pair}/spot` 抓今日與昨日）。每筆 fetch 都會在 `~/Library/Caches/uebersicht-stock-widget/` 下讀寫單純的純文字快取（放這裡而非 `/tmp` 是因為 macOS 開機會清 `/tmp`）。
+2. **Bash 執行時** — Übersicht 每 `refreshFrequency`（15 分鐘）執行 heredoc。Bash 向四個上游抓資料：
+   - Yahoo Finance（`query1.finance.yahoo.com/v8/finance/chart/{symbol}`，每個 symbol 各別抓）
+   - TWSE（`mis.twse.com.tw` 批次端點，抓台股與指數）
+   - TAIFEX（`mis.taifex.com.tw/futures/api/getQuoteList`，抓台指期夜盤）
+   - Coinbase（`/v2/prices/{pair}/spot` 抓今日與昨日）
+
+   每筆 fetch 都會在 `~/Library/Caches/uebersicht-stock-widget/` 下讀寫單純的純文字快取（放這裡而非 `/tmp` 是因為 macOS 開機會清 `/tmp`）。
 3. **Python normalizer** — bash 最後呼叫 `python3` 執行內嵌的 `PYTHON_NORMALIZER_SCRIPT`，所有 payload 都用環境變數傳入（`YAHOO_JSON_*`、`YAHOO_JSON_CACHE_*`、`TWSE_STOCKS`、`COINBASE_CURRENT_*` 等）。Python 解析各來源、用 `Decimal` + `ROUND_HALF_UP` 做格式化，最後輸出一個 `{symbol, price, change, changePct, direction}` 的 JSON array。
 
 `render({output})` 解析該 JSON，排版成固定的兩欄 grid（`COLUMN_SIZE = 6`）。若 `output` 為空（第一次 refresh、bash 還沒跑完）就用 `LIVE_PLACEHOLDER_QUOTES` 顯示 `--`。
@@ -41,6 +47,7 @@ ls ~/Library/Caches/uebersicht-stock-widget/
 - `source`：`yahoo` | `twse_stock` | `twse_index` | `coinbase`
 - `code`：對應來源的代碼（例如 `VWRA.L`、`^GSPC`、`tse_t00.tw`、`BTC-USD`）。Yahoo 的 code 會經 `encodeURIComponent` 進 URL，所以 `^GSPC` 這種可以直接寫。
 - 可選的 `priceDigits` / `changeDigits` / `pctDigits`（預設 2）
+- 可選的 `nightFutures` / `nightSymbol`（只有 `twse_index` 吃）：見下方「TWII 夜盤切換」
 
 Grid 預期剛好 `2 * COLUMN_SIZE` = 12 筆 — 若改變數量需一併調整 `COLUMN_SIZE`。
 
@@ -65,6 +72,15 @@ Grid 預期剛好 `2 * COLUMN_SIZE` = 12 筆 — 若改變數量需一併調整 
 ### Coinbase 的「昨日」必須用 UTC 算
 
 `COINBASE_PREV_DATE` 用 `datetime.now(timezone.utc)` 而非 `date.today()`。Coinbase 的 `?date=` 是按 UTC 日索引的，台灣是 UTC+8，所以若用本地日期，在本地 00:00–08:00 這段時間算出來的「昨天」在 UTC 仍是尚未結束的「今天」——查到的 spot 幾乎等於現價，三筆 Coinbase 報價的漲跌會全部顯示成 `+0.00%`（2026-08-04 修）。
+
+### TWII 夜盤切換
+
+TWII 現貨 13:30 收盤，夜盤（15:00–隔日 05:00）只有期貨在交易。TWII 那一筆帶 `nightFutures: "TXF"`，bash 會向 TAIFEX 抓夜盤（`MarketType: "1"`），Python 從回傳清單挑近月：清單依到期月排序，第一筆是現貨（`SymbolID` 以 `-P` 結尾），接著第一筆期貨就是近月。
+
+切換規則是比日期：夜盤的 `CDate` ≥ TWSE 現貨的 `d` 就顯示夜盤，標籤改成 `nightSymbol`（`TWII 夜`）；否則顯示現貨。這套規則成立的前提是 `CDate` 標的是夜盤**接續的那個日盤交易日**——2026-10-03（週六）實測，週五夜盤跨到週六 04:59 收盤，`CDate` 仍是 `20261002`。所以下週一 09:00 現貨日期變成 `20261005`，就會自動切回現貨。
+
+- 夜盤漲跌以 `CRefPrice`（期貨日盤收盤價）為基準，**不是**現貨收盤價——期貨與現貨之間有基差（實測約 +200 點），拿現貨當基準會把基差也算成漲幅。
+- 夜盤抓取失敗或近月沒有成交（`CLastPrice` 為空或 0）時退回現貨。
 
 ## 測試注意事項
 
