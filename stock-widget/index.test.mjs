@@ -216,10 +216,12 @@ const taifexNightPayload = (date, nearMonthLastPrice = "49346.00") =>
         },
     });
 
+// 預設釘在週五夜盤時段，讓日期規則的測試不受實際執行時間影響。
 const runTwii = (env) =>
     runNormalizer({
         QUOTE_DEFS_JSON: JSON.stringify([TWII_DEF]),
         YAHOO_CODES_JSON: JSON.stringify([]),
+        TAIPEI_NOW: "2026-10-02T21:00:00+08:00",
         ...env,
     });
 
@@ -265,6 +267,42 @@ test("twse index stays on spot when the night fetch fails", () => {
 
     assert.equal(result.status, 0, result.stderr);
     assert.deepEqual(JSON.parse(result.stdout).quotes[0], TWII_SPOT_QUOTE);
+});
+
+test("twse index never shows the night session during weekday 09:00-15:30 Taipei time", () => {
+    // 夜盤日期 ≥ 現貨日期，單看日期規則會切夜盤；時段規則必須蓋過它。
+    const cases = [
+        ["2026-10-07T08:59:00+08:00", "TWII 夜"],
+        ["2026-10-07T09:00:00+08:00", "TWII"],
+        ["2026-10-07T10:08:00+08:00", "TWII"],
+        ["2026-10-07T15:29:00+08:00", "TWII"],
+        ["2026-10-07T15:30:00+08:00", "TWII 夜"],
+        ["2026-10-03T10:00:00+08:00", "TWII 夜"],
+        // 同一時刻用 UTC 表示也要判成台北日盤（02:08Z = 10:08 +08:00）。
+        ["2026-10-07T02:08:00+00:00", "TWII"],
+    ];
+
+    for (const [now, symbol] of cases) {
+        const result = runTwii({
+            TAIPEI_NOW: now,
+            TWSE_INDEX: twseIndexPayload("20261002"),
+            TAIFEX_NIGHT_TXF: taifexNightPayload("20261002"),
+        });
+
+        assert.equal(result.status, 0, result.stderr);
+        assert.equal(JSON.parse(result.stdout).quotes[0].symbol, symbol, `TAIPEI_NOW=${now}`);
+    }
+});
+
+test("twse index does not fall back to the night session when the spot fetch fails during day hours", () => {
+    const result = runTwii({
+        TAIPEI_NOW: "2026-10-07T10:08:00+08:00",
+        TWSE_INDEX: "",
+        TAIFEX_NIGHT_TXF: taifexNightPayload("20261006"),
+    });
+
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(JSON.parse(result.stdout).quotes[0].symbol, "TWII");
 });
 
 test("twse index stays on spot while the near-month night contract has no trade yet", () => {

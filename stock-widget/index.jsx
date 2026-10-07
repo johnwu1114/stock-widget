@@ -56,8 +56,10 @@ const LIVE_PLACEHOLDER_JSON = JSON.stringify({ updatedAt: "", quotes: LIVE_PLACE
 const PYTHON_NORMALIZER_SCRIPT = `
 import json
 import os
-from datetime import datetime
+from datetime import datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+
+TAIPEI_TZ = timezone(timedelta(hours=8))
 
 quote_defs = json.loads(os.environ.get("QUOTE_DEFS_JSON", "[]"))
 yahoo_codes = json.loads(os.environ.get("YAHOO_CODES_JSON", "[]"))
@@ -256,7 +258,20 @@ def find_taifex_near_month(payload):
 
     return None
 
+def taipei_now():
+    # TAIPEI_NOW 只給測試注入時間用（ISO 8601 含時區）。
+    override = os.environ.get("TAIPEI_NOW", "").strip()
+    return datetime.fromisoformat(override).astimezone(TAIPEI_TZ) if override else datetime.now(TAIPEI_TZ)
+
+def is_twse_day_hours(now):
+    return now.weekday() < 5 and time(9, 0) <= now.time() < time(15, 30)
+
 def parse_taifex_night(quote_def, payload, spot_date):
+    # 日盤時段一律顯示現貨，不靠日期比對：TWSE 抓取失敗或開盤初期日期還沒更新時，
+    # spot_date 會是空的或舊的，日期規則就會誤切到夜盤。
+    if is_twse_day_hours(taipei_now()):
+        return None
+
     entry = find_taifex_near_month(payload)
     if not entry:
         return None
