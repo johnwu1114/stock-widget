@@ -67,7 +67,9 @@ Grid 預期剛好 `2 * COLUMN_SIZE` = 12 筆 — 若改變數量需一併調整 
 
 `is_yahoo_payload_usable`（bash 與 Python 兩邊都有實作）檢查 payload 是否含可解析的 `regularMarketPrice`。bash 端只有在通過檢查時才 `write_market_cache`，Python 端 `pick_payload` 在 live payload 不可用時 fallback 到 `YAHOO_JSON_CACHE_*`（快取讀取的 export 行排在 fetch 之前，確保拿到的是上一次成功的值）。**不要把這段 fallback 簡化掉** — 沒有它，Yahoo 一抽風 widget 就整片 `--`。
 
-漲跌是自己算的：價格取 `meta.regularMarketPrice`，昨收取 `indicators.quote[0].close` 陣列中**倒數第二個非 null 值**（`meta` 沒有 `previousClose`，而 `chartPreviousClose` 是整段 range 的起點、不是昨收 — 用它會算出 5 天的漲幅）。
+漲跌是自己算的：價格取 `meta.regularMarketPrice`，昨收取 `meta.chartPreviousClose`，請求固定用 `interval=1d&range=1d`——`chartPreviousClose` 是 range 起點前一筆收盤，range 只有 1 天時它就是昨收；改回 `range=5d` 它會變成 5 天前的收盤。
+
+**不要改回從日 K 的 `close` 陣列推昨收。** 2026-10-07 實測，Yahoo 對 LSE 標的（VALU.L／USSC.L／AGGU.L／IB01.L）前一個交易日的日 K `close` 整根是 `null`，舊作法「取倒數第二個非 null 值」因此拿到前天收盤，算出兩天的漲跌——當天開盤明明是跌，卻顯示漲。`range=1d` 的 `chartPreviousClose` 不受缺 K 影響（同時段實測為 5.038，與 Yahoo 自己的 `regularMarketChangePercent` 一致）。
 
 ### Coinbase 的「昨日」必須用 UTC 算
 

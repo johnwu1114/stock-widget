@@ -14,12 +14,17 @@ if (!pythonScriptMatch) {
 
 const pythonScript = pythonScriptMatch[1].replaceAll("\\\\", "\\");
 
-const yahooPayload = (price, closes) =>
+const yahooPayload = (price, previousClose, closes = [price]) =>
     JSON.stringify({
         chart: {
             result: [
                 {
-                    meta: { symbol: "VWRA.L", regularMarketPrice: price, currency: "USD" },
+                    meta: {
+                        symbol: "VWRA.L",
+                        regularMarketPrice: price,
+                        chartPreviousClose: previousClose,
+                        currency: "USD",
+                    },
                     indicators: { quote: [{ close: closes }] },
                 },
             ],
@@ -84,7 +89,7 @@ test("yahoo parser derives change from the previous daily close", () => {
             { symbol: "VWRA.L", source: "yahoo", code: "VWRA.L" },
         ]),
         YAHOO_CODES_JSON: JSON.stringify(["VWRA.L"]),
-        YAHOO_JSON_0: yahooPayload(189.92, [185.1, 186.4, 187.42, 189.92]),
+        YAHOO_JSON_0: yahooPayload(189.92, 187.42),
         YAHOO_JSON_CACHE_0: "",
     });
 
@@ -103,23 +108,24 @@ test("yahoo parser derives change from the previous daily close", () => {
     ]);
 });
 
-test("yahoo parser skips null closes when picking the previous close", () => {
+test("yahoo parser ignores daily candles with a missing previous close", () => {
+    // 2026-10-07 實測：Yahoo 的 LSE 日 K 前一天 close 是 null，跳過 null 取前一根會拿到前天收盤
     const result = runNormalizer({
         QUOTE_DEFS_JSON: JSON.stringify([
-            { symbol: "VWRA.L", source: "yahoo", code: "VWRA.L" },
+            { symbol: "VALU.L", source: "yahoo", code: "VALU.L" },
         ]),
-        YAHOO_CODES_JSON: JSON.stringify(["VWRA.L"]),
-        YAHOO_JSON_0: yahooPayload(189.92, [185.1, null, 187.42, null, 189.92]),
+        YAHOO_CODES_JSON: JSON.stringify(["VALU.L"]),
+        YAHOO_JSON_0: yahooPayload(5.0, 5.038, [4.903, 4.9695, 4.996, null, 5.0]),
         YAHOO_JSON_CACHE_0: "",
     });
 
     assert.equal(result.status, 0, result.stderr);
     assert.deepEqual(JSON.parse(result.stdout).quotes[0], {
-        symbol: "VWRA.L",
-        price: "189.92",
-        change: "+2.50",
-        changePct: "+1.33%",
-        direction: "up",
+        symbol: "VALU.L",
+        price: "5.000",
+        change: "-0.038",
+        changePct: "-0.75%",
+        direction: "down",
     });
 });
 
@@ -130,7 +136,7 @@ test("yahoo parser falls back to the cached payload when the live fetch fails", 
         ]),
         YAHOO_CODES_JSON: JSON.stringify(["VWRA.L"]),
         YAHOO_JSON_0: "Edge: Too Many Requests",
-        YAHOO_JSON_CACHE_0: yahooPayload(134.23, [133.9, 134.46, 134.23]),
+        YAHOO_JSON_CACHE_0: yahooPayload(134.23, 134.46),
     });
 
     assert.equal(result.status, 0, result.stderr);
@@ -173,8 +179,7 @@ test("single-digit prices format price and change to three decimals", () => {
             chart: {
                 result: [
                     {
-                        meta: { symbol: "AGGU.L", regularMarketPrice: 5.4321 },
-                        indicators: { quote: [{ close: [5.3, 5.4, 5.4321] }] },
+                        meta: { symbol: "AGGU.L", regularMarketPrice: 5.4321, chartPreviousClose: 5.4 },
                     },
                 ],
             },
@@ -333,8 +338,11 @@ test("yahoo parser honours per-quote digit overrides", () => {
             chart: {
                 result: [
                     {
-                        meta: { symbol: "^GSPC", regularMarketPrice: 7586.57 },
-                        indicators: { quote: [{ close: [7401.2, 7489.72021484375, 7586.57] }] },
+                        meta: {
+                            symbol: "^GSPC",
+                            regularMarketPrice: 7586.57,
+                            chartPreviousClose: 7489.72021484375,
+                        },
                     },
                 ],
             },

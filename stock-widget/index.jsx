@@ -185,19 +185,7 @@ def build_quote(quote_def, price, change, pct):
     }
 
 def yahoo_previous_close(result):
-    quotes = (result.get("indicators") or {}).get("quote") or []
-    if not quotes or not isinstance(quotes[0], dict):
-        return None
-
-    closes = [
-        value
-        for value in (to_decimal(raw) for raw in (quotes[0].get("close") or []))
-        if value is not None
-    ]
-    if len(closes) < 2:
-        return None
-
-    return closes[-2]
+    return to_decimal((result.get("meta") or {}).get("chartPreviousClose"))
 
 def parse_yahoo(quote_def, payload, cached_payload):
     result = yahoo_result(pick_payload(payload, cached_payload, is_yahoo_payload_usable))
@@ -464,7 +452,7 @@ fetch_yahoo() {
   local code=$1
   local encoded=$2
   local payload
-  payload=$(fetch_url "https://query1.finance.yahoo.com/v8/finance/chart/$encoded?interval=1d&range=5d" || true)
+  payload=$(fetch_url "https://query1.finance.yahoo.com/v8/finance/chart/$encoded?interval=1d&range=1d" || true)
   if is_yahoo_payload_usable "$payload"; then
     write_market_cache "yahoo-$code" "$payload"
     printf '%s' "$payload"
