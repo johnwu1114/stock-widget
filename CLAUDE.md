@@ -29,23 +29,22 @@ ls ~/Library/Caches/uebersicht-stock-widget/
 
 整個 widget 是一條三段式 pipeline，全部都寫在 [stock-widget/index.jsx](stock-widget/index.jsx) 裡：
 
-1. **JS 載入時** — `QUOTE_DEFS`（symbol 清單）是唯一的真實來源。模組載入時，JS 用 template string 組出一段 bash 腳本，逐筆 splice 進 `export YAHOO_JSON_${i}=...`、`export COINBASE_CURRENT_${i}=...` 等行。組好的字串就是 `export const command`。
-2. **Bash 執行時** — Übersicht 每 `refreshFrequency`（15 分鐘）執行 heredoc。Bash 向四個上游抓資料：
+1. **JS 載入時** — `QUOTE_DEFS`（symbol 清單）是唯一的真實來源。模組載入時，JS 用 template string 組出一段 bash 腳本，逐筆 splice 進 `export YAHOO_JSON_${i}=...`、`export TAIFEX_NIGHT_${cid}=...` 等行。組好的字串就是 `export const command`。
+2. **Bash 執行時** — Übersicht 每 `refreshFrequency`（15 分鐘）執行 heredoc。Bash 向三個上游抓資料：
    - Yahoo Finance（`query1.finance.yahoo.com/v8/finance/chart/{symbol}`，每個 symbol 各別抓）
    - TWSE（`mis.twse.com.tw` 批次端點，抓台股與指數）
    - TAIFEX（`mis.taifex.com.tw/futures/api/getQuoteList`，抓台指期夜盤）
-   - Coinbase（`/v2/prices/{pair}/spot` 抓今日與昨日）
 
    每筆 fetch 都會在 `~/Library/Caches/uebersicht-stock-widget/` 下讀寫單純的純文字快取（放這裡而非 `/tmp` 是因為 macOS 開機會清 `/tmp`）。
-3. **Python normalizer** — bash 最後呼叫 `python3` 執行內嵌的 `PYTHON_NORMALIZER_SCRIPT`，所有 payload 都用環境變數傳入（`YAHOO_JSON_*`、`YAHOO_JSON_CACHE_*`、`TWSE_STOCKS`、`COINBASE_CURRENT_*` 等）。Python 解析各來源、用 `Decimal` + `ROUND_HALF_UP` 做格式化，最後輸出一個 `{symbol, price, change, changePct, direction}` 的 JSON array。
+3. **Python normalizer** — bash 最後呼叫 `python3` 執行內嵌的 `PYTHON_NORMALIZER_SCRIPT`，所有 payload 都用環境變數傳入（`YAHOO_JSON_*`、`YAHOO_JSON_CACHE_*`、`TWSE_STOCKS`、`TAIFEX_NIGHT_*` 等）。Python 解析各來源、用 `Decimal` + `ROUND_HALF_UP` 做格式化，最後輸出一個 `{symbol, price, change, changePct, direction}` 的 JSON array。
 
 `render({output})` 解析該 JSON，排版成固定的兩欄 grid（`COLUMN_SIZE = 6`）。若 `output` 為空（第一次 refresh、bash 還沒跑完）就用 `LIVE_PLACEHOLDER_QUOTES` 顯示 `--`。
 
 ### 新增/修改報價
 
 只改 `QUOTE_DEFS`。各 source 的 export 清單與 Python 環境變數佈局都是從這裡衍生的。每筆設定包含：
-- `source`：`yahoo` | `twse_stock` | `twse_index` | `coinbase`
-- `code`：對應來源的代碼（例如 `VWRA.L`、`^GSPC`、`tse_t00.tw`、`BTC-USD`）。Yahoo 的 code 會經 `encodeURIComponent` 進 URL，所以 `^GSPC` 這種可以直接寫。
+- `source`：`yahoo` | `twse_stock` | `twse_index`
+- `code`：對應來源的代碼（例如 `VWRA.L`、`^GSPC`、`tse_t00.tw`、`BTC-USD`、`TWD=X`）。Yahoo 的 code 會經 `encodeURIComponent` 進 URL，所以 `^GSPC` 這種可以直接寫。
 - 可選的 `priceDigits` / `changeDigits` / `pctDigits`（預設 2）
 - 可選的 `nightFutures` / `nightSymbol`（只有 `twse_index` 吃）：見下方「TWII 夜盤切換」
 
@@ -71,9 +70,11 @@ Grid 預期剛好 `2 * COLUMN_SIZE` = 12 筆 — 若改變數量需一併調整 
 
 **不要改回從日 K 的 `close` 陣列推昨收。** 2026-10-07 實測，Yahoo 對 LSE 標的（VALU.L／USSC.L／AGGU.L／IB01.L）前一個交易日的日 K `close` 整根是 `null`，舊作法「取倒數第二個非 null 值」因此拿到前天收盤，算出兩天的漲跌——當天開盤明明是跌，卻顯示漲。`range=1d` 的 `chartPreviousClose` 不受缺 K 影響（同時段實測為 5.038，與 Yahoo 自己的 `regularMarketChangePercent` 一致）。
 
-### Coinbase 的「昨日」必須用 UTC 算
+### 加密幣與匯率走 Yahoo（不要換回 Coinbase）
 
-`COINBASE_PREV_DATE` 用 `datetime.now(timezone.utc)` 而非 `date.today()`。Coinbase 的 `?date=` 是按 UTC 日索引的，台灣是 UTC+8，所以若用本地日期，在本地 00:00–08:00 這段時間算出來的「昨天」在 UTC 仍是尚未結束的「今天」——查到的 spot 幾乎等於現價，三筆 Coinbase 報價的漲跌會全部顯示成 `+0.00%`（2026-08-04 修）。
+BTC/ETH/USD-TWD 原本走 Coinbase。2026-10-17 實測 `api.coinbase.com` 被台灣 ISP 的 DNS RPZ 導到 `rpz10-landing`（自簽憑證，curl exit 60），三筆全變 `--`，所以改用 Yahoo 的 `BTC-USD`／`ETH-USD`／`TWD=X`，順便吃到 Yahoo 的快取 fallback。
+
+加密幣 24 小時交易，Yahoo 以 UTC 日切：`range=1d` 的 `chartPreviousClose` 是當天 UTC 00:00 的開盤價（實測與 Kraken ticker 的 `o` 差 <0.01%），漲跌因此是「UTC 今日」的漲跌。Yahoo 自帶的 `regularMarketChangePercent` 對加密幣與此不一致，不要拿它來對帳。
 
 ### TWII 夜盤切換
 

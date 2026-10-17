@@ -36,7 +36,6 @@ const runNormalizer = (env) =>
     spawnSync("python3", ["-c", pythonScript], {
         env: {
             ...process.env,
-            COINBASE_CODES_JSON: JSON.stringify([]),
             TWSE_STOCKS: "",
             TWSE_INDEX: "",
             LIVE_PLACEHOLDER_JSON: '{"updatedAt": "", "quotes": []}',
@@ -47,30 +46,13 @@ const runNormalizer = (env) =>
         encoding: "utf8",
     });
 
-test("coinbase previous-day date is derived in UTC, not local time", () => {
-    const prevDateMatch = source.match(/COINBASE_PREV_DATE=\$\(python3 -c "([^"]+)"\)/);
-    assert.ok(prevDateMatch, "Failed to locate COINBASE_PREV_DATE in index.jsx");
-
-    const result = spawnSync("python3", ["-c", prevDateMatch[1]], { encoding: "utf8" });
-    assert.equal(result.status, 0, result.stderr);
-
-    // Taiwan is UTC+8, so between local 00:00 and 08:00 the local "yesterday" is
-    // still today in UTC — Coinbase then returns roughly the current price and
-    // every crypto quote shows +0.00%.
-    const expected = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
-    assert.equal(result.stdout.trim(), expected);
-});
-
-test("coinbase parser derives change from the previous-day spot price", () => {
-    const spot = (amount) => JSON.stringify({ data: { amount, base: "BTC", currency: "USD" } });
+test("yahoo crypto quote uses the configured digits", () => {
     const result = runNormalizer({
         QUOTE_DEFS_JSON: JSON.stringify([
-            { symbol: "BTC/USD", source: "coinbase", code: "BTC-USD", priceDigits: 0, changeDigits: 0 },
+            { symbol: "BTC/USD", source: "yahoo", code: "BTC-USD", priceDigits: 0, changeDigits: 0 },
         ]),
-        YAHOO_CODES_JSON: JSON.stringify([]),
-        COINBASE_CODES_JSON: JSON.stringify(["BTC-USD"]),
-        COINBASE_CURRENT_0: spot("63769.595"),
-        COINBASE_PREV_0: spot("62764.205"),
+        YAHOO_CODES_JSON: JSON.stringify(["BTC-USD"]),
+        YAHOO_JSON_0: yahooPayload(63769.595, 62764.205),
     });
 
     assert.equal(result.status, 0, result.stderr);

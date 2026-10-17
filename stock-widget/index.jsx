@@ -10,9 +10,9 @@ const QUOTE_DEFS = [
     { symbol: "TWII", source: "twse_index", code: "tse_t00.tw", nightFutures: "TXF", nightSymbol: "TWII 夜", priceDigits: 0, changeDigits: 2 },
     { symbol: "0050.TW", source: "twse_stock", code: "0050.tw" },
     { symbol: "S&P500", source: "yahoo", code: "^GSPC", priceDigits: 0, changeDigits: 2 },
-    { symbol: "BTC/USD", source: "coinbase", code: "BTC-USD", priceDigits: 0, changeDigits: 0 },
-    { symbol: "ETH/USD", source: "coinbase", code: "ETH-USD", priceDigits: 0, changeDigits: 2 },
-    { symbol: "USD/TWD", source: "coinbase", code: "USD-TWD" },
+    { symbol: "BTC/USD", source: "yahoo", code: "BTC-USD", priceDigits: 0, changeDigits: 0 },
+    { symbol: "ETH/USD", source: "yahoo", code: "ETH-USD", priceDigits: 0, changeDigits: 2 },
+    { symbol: "USD/TWD", source: "yahoo", code: "TWD=X" },
 ];
 
 const sourceCodes = QUOTE_DEFS.reduce((groups, quote) => {
@@ -24,7 +24,6 @@ const sourceCodes = QUOTE_DEFS.reduce((groups, quote) => {
 const YAHOO_CODES = sourceCodes.yahoo || [];
 const TWSE_STOCK_CODES = sourceCodes.twse_stock || [];
 const TWSE_INDEX_CODES = sourceCodes.twse_index || [];
-const COINBASE_CODES = sourceCodes.coinbase || [];
 const TAIFEX_NIGHT_CIDS = [...new Set(QUOTE_DEFS.map((quote) => quote.nightFutures).filter(Boolean))];
 const TWSE_STOCK_REQUEST_CODES = TWSE_STOCK_CODES.map((code) =>
     code.includes("_") ? code : `tse_${code}`,
@@ -43,12 +42,6 @@ const YAHOO_FETCH_EXPORTS = YAHOO_CODES.map(
 const YAHOO_CACHE_EXPORTS = YAHOO_CODES.map(
     (code, index) => `export YAHOO_JSON_CACHE_${index}="$(read_market_cache ${JSON.stringify(`yahoo-${code}`)})"`,
 ).join("\n");
-const COINBASE_CURRENT_FETCH_EXPORTS = COINBASE_CODES.map(
-    (code, index) => `export COINBASE_CURRENT_${index}="$(fetch_coinbase_spot ${JSON.stringify(code)})"`,
-).join("\n");
-const COINBASE_PREV_FETCH_EXPORTS = COINBASE_CODES.map(
-    (code, index) => `export COINBASE_PREV_${index}="$(fetch_coinbase_spot ${JSON.stringify(code)} "$COINBASE_PREV_DATE")"`,
-).join("\n");
 const TAIFEX_NIGHT_FETCH_EXPORTS = TAIFEX_NIGHT_CIDS.map(
     (cid) => `export TAIFEX_NIGHT_${cid}="$(fetch_taifex_night ${JSON.stringify(cid)})"`,
 ).join("\n");
@@ -63,7 +56,6 @@ TAIPEI_TZ = timezone(timedelta(hours=8))
 
 quote_defs = json.loads(os.environ.get("QUOTE_DEFS_JSON", "[]"))
 yahoo_codes = json.loads(os.environ.get("YAHOO_CODES_JSON", "[]"))
-coinbase_codes = json.loads(os.environ.get("COINBASE_CODES_JSON", "[]"))
 
 def placeholder(symbol):
     return {
@@ -297,21 +289,6 @@ def parse_twse_index(quote_def, payload, night_payload=""):
     pct_value = (change_value / previous_close) * Decimal("100")
     return build_quote(quote_def, current_value, change_value, pct_value)
 
-def parse_coinbase(quote_def, current_payload, previous_payload):
-    current_json = load_json(current_payload)
-    previous_json = load_json(previous_payload)
-    if not current_json or not previous_json:
-        return placeholder(quote_def["symbol"])
-
-    current_value = to_decimal((current_json.get("data") or {}).get("amount"))
-    previous_value = to_decimal((previous_json.get("data") or {}).get("amount"))
-    if current_value is None or previous_value is None or previous_value == 0:
-        return placeholder(quote_def["symbol"])
-
-    change_value = current_value - previous_value
-    pct_value = (change_value / previous_value) * Decimal("100")
-    return build_quote(quote_def, current_value, change_value, pct_value)
-
 yahoo_payloads = {
     code: os.environ.get(f"YAHOO_JSON_{index}", "")
     for index, code in enumerate(yahoo_codes)
@@ -319,14 +296,6 @@ yahoo_payloads = {
 yahoo_cached_payloads = {
     code: os.environ.get(f"YAHOO_JSON_CACHE_{index}", "")
     for index, code in enumerate(yahoo_codes)
-}
-coinbase_current = {
-    code: os.environ.get(f"COINBASE_CURRENT_{index}", "")
-    for index, code in enumerate(coinbase_codes)
-}
-coinbase_previous = {
-    code: os.environ.get(f"COINBASE_PREV_{index}", "")
-    for index, code in enumerate(coinbase_codes)
 }
 twse_stocks_payload = os.environ.get("TWSE_STOCKS", "")
 twse_index_payload = os.environ.get("TWSE_INDEX", "")
@@ -354,12 +323,6 @@ try:
                     quote_def,
                     twse_index_payload,
                     taifex_night_payloads.get(quote_def.get("nightFutures"), ""),
-                )
-            elif quote_def["source"] == "coinbase":
-                quote = parse_coinbase(
-                    quote_def,
-                    coinbase_current.get(quote_def["code"], ""),
-                    coinbase_previous.get(quote_def["code"], ""),
                 )
             else:
                 quote = placeholder(quote_def["symbol"])
@@ -459,16 +422,6 @@ fetch_yahoo() {
   fi
 }
 
-fetch_coinbase_spot() {
-  local pair=$1
-  local spot_date=\${2-}
-  local url="https://api.coinbase.com/v2/prices/$pair/spot"
-  if [ -n "$spot_date" ]; then
-    url="$url?date=$spot_date"
-  fi
-  curl -sf --connect-timeout 3 --max-time 6 "$url" 2>/dev/null || return 0
-}
-
 # MarketType 1 = 夜盤；回傳該商品所有到期月，近月由 Python 挑。
 fetch_taifex_night() {
   local cid=$1
@@ -480,9 +433,6 @@ fetch_taifex_night() {
 
 TWSE_STOCK_CODES=${JSON.stringify(TWSE_STOCK_REQUEST_CODES.join("|"))}
 TWSE_INDEX_CODES=${JSON.stringify(TWSE_INDEX_CODES.join("|"))}
-# Must be UTC: Coinbase indexes ?date= by UTC day, so using the local date would
-# ask for a day that has not closed yet whenever it is 00:00-08:00 in Taiwan.
-COINBASE_PREV_DATE=$(python3 -c "from datetime import datetime, timedelta, timezone; print((datetime.now(timezone.utc) - timedelta(days=1)).date().isoformat())")
 LIVE_PLACEHOLDER_JSON=${JSON.stringify(LIVE_PLACEHOLDER_JSON)}
 FINAL_CACHE_PATH="$STOCK_WIDGET_CACHE_DIR/final.json"
 FINAL_CACHE_JSON=""
@@ -495,11 +445,8 @@ TWSE_INDEX=$(curl -sf --connect-timeout 3 --max-time 6 "https://mis.twse.com.tw/
 
 export QUOTE_DEFS_JSON=${JSON.stringify(JSON.stringify(QUOTE_DEFS))}
 export YAHOO_CODES_JSON=${JSON.stringify(JSON.stringify(YAHOO_CODES))}
-export COINBASE_CODES_JSON=${JSON.stringify(JSON.stringify(COINBASE_CODES))}
 ${YAHOO_CACHE_EXPORTS}
 ${YAHOO_FETCH_EXPORTS}
-${COINBASE_CURRENT_FETCH_EXPORTS}
-${COINBASE_PREV_FETCH_EXPORTS}
 ${TAIFEX_NIGHT_FETCH_EXPORTS}
 export TWSE_STOCKS
 export TWSE_INDEX
