@@ -30,10 +30,11 @@ ls ~/Library/Caches/uebersicht-stock-widget/
 整個 widget 是一條三段式 pipeline，全部都寫在 [stock-widget/index.jsx](stock-widget/index.jsx) 裡：
 
 1. **JS 載入時** — `QUOTE_DEFS`（symbol 清單）是唯一的真實來源。模組載入時，JS 用 template string 組出一段 bash 腳本，逐筆 splice 進 `export YAHOO_JSON_${i}=...`、`export TAIFEX_NIGHT_${cid}=...` 等行。組好的字串就是 `export const command`。
-2. **Bash 執行時** — Übersicht 每 `refreshFrequency`（15 分鐘）執行 heredoc。Bash 向三個上游抓資料：
+2. **Bash 執行時** — Übersicht 每 `refreshFrequency`（15 分鐘）執行 heredoc。Bash 向四個上游抓資料：
    - Yahoo Finance（`query1.finance.yahoo.com/v8/finance/chart/{symbol}`，每個 symbol 各別抓）
    - TWSE（`mis.twse.com.tw` 批次端點，抓台股與指數）
    - TAIFEX（`mis.taifex.com.tw/futures/api/getQuoteList`，抓台指期夜盤）
+   - Kraken（`api.kraken.com/0/public/Ticker?pair=…`，只當 BTC/ETH 的 fallback，每對各抓一次）
 
    每筆 fetch 都會在 `~/Library/Caches/uebersicht-stock-widget/` 下讀寫單純的純文字快取（放這裡而非 `/tmp` 是因為 macOS 開機會清 `/tmp`）。
 3. **Python normalizer** — bash 最後呼叫 `python3` 執行內嵌的 `PYTHON_NORMALIZER_SCRIPT`，所有 payload 都用環境變數傳入（`YAHOO_JSON_*`、`YAHOO_JSON_CACHE_*`、`TWSE_STOCKS`、`TAIFEX_NIGHT_*` 等）。Python 解析各來源、用 `Decimal` + `ROUND_HALF_UP` 做格式化，最後輸出一個 `{symbol, price, change, changePct, direction}` 的 JSON array。
@@ -43,12 +44,29 @@ ls ~/Library/Caches/uebersicht-stock-widget/
 ### 新增/修改報價
 
 只改 `QUOTE_DEFS`。各 source 的 export 清單與 Python 環境變數佈局都是從這裡衍生的。每筆設定包含：
-- `source`：`yahoo` | `twse_stock` | `twse_index`
+- `source`：`yahoo` | `twse_stock` | `twse_index`（`kraken` 只能放在 `fallback`）
 - `code`：對應來源的代碼（例如 `VWRA.L`、`^GSPC`、`tse_t00.tw`、`BTC-USD`、`TWD=X`）。Yahoo 的 code 會經 `encodeURIComponent` 進 URL，所以 `^GSPC` 這種可以直接寫。
 - 可選的 `priceDigits` / `changeDigits` / `pctDigits`（預設 2）
 - 可選的 `nightFutures` / `nightSymbol`（只有 `twse_index` 吃）：見下方「TWII 夜盤切換」
+- 可選的 `fallback: { source, code }`：主來源解析失敗時改用的第二來源（`source` 可為 `yahoo` 或 `kraken`），見下方「每筆報價的備援順序」
 
 Grid 預期剛好 `2 * COLUMN_SIZE` = 12 筆 — 若改變數量需一併調整 `COLUMN_SIZE`。
+
+### 每筆報價的備援順序
+
+Python 對每筆依序試：主來源即時值 → `fallback` 即時值 → 主來源快取 → `fallback` 快取 → `final.json` 裡同 symbol 的上一次成功值。即時值一定排在快取前面：Yahoo 的逐筆快取幾乎永遠存在，若主來源先吃自己的快取，fallback 永遠輪不到。目前的配置：
+
+| 報價 | 主來源 | fallback |
+| --- | --- | --- |
+| TWII | TWSE（夜盤時段為 TAIFEX，失敗退回現貨） | Yahoo `^TWII` |
+| 0050.TW | TWSE | Yahoo `0050.TW` |
+| BTC/USD、ETH/USD | Yahoo（含逐筆快取） | Kraken |
+| 其餘 Yahoo 標的 | Yahoo（含逐筆快取） | 無，只有上次成功值 |
+
+- fallback 的上游每次 refresh 都會抓（不是失敗才抓），Yahoo 因此每次共 12 個請求；2026-10-17 連跑數次沒有 429。
+- 「上次成功值」以 symbol 比對；TWII 在日盤時段只接受 `TWII` 的舊值、不接受 `TWII 夜`，理由同下方的時段硬閘。
+- 整片都失敗時（沒有任何一筆是即時值）維持舊行為：原樣印出 `final.json`，不覆寫它。
+- 舊值不會標示成過期；上游長期封鎖時畫面會一直停在最後一次的數字。
 
 ### Yahoo 的 User-Agent（踩過雷，不要「改良」）
 

@@ -341,3 +341,122 @@ test("yahoo parser honours per-quote digit overrides", () => {
         direction: "up",
     });
 });
+
+const krakenPayload = (last, open) =>
+    JSON.stringify({ error: [], result: { XXBTZUSD: { c: [last, "0.001"], o: open } } });
+
+test("crypto falls back to kraken when yahoo and its cache are both unusable", () => {
+    const result = runNormalizer({
+        QUOTE_DEFS_JSON: JSON.stringify([
+            {
+                symbol: "BTC/USD",
+                source: "yahoo",
+                code: "BTC-USD",
+                priceDigits: 0,
+                changeDigits: 0,
+                fallback: { source: "kraken", code: "XBTUSD" },
+            },
+        ]),
+        YAHOO_CODES_JSON: JSON.stringify(["BTC-USD"]),
+        YAHOO_JSON_0: "",
+        YAHOO_JSON_CACHE_0: "",
+        KRAKEN_CODES_JSON: JSON.stringify(["XBTUSD"]),
+        KRAKEN_JSON_0: krakenPayload("81450.10000", "81500.90000"),
+    });
+
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout).quotes[0], {
+        symbol: "BTC/USD",
+        price: "81,450",
+        change: "-51",
+        changePct: "-0.06%",
+        direction: "down",
+    });
+});
+
+test("twse stock falls back to yahoo when the TWSE fetch fails", () => {
+    const result = runNormalizer({
+        QUOTE_DEFS_JSON: JSON.stringify([
+            { symbol: "0050.TW", source: "twse_stock", code: "0050.tw", fallback: { source: "yahoo", code: "0050.TW" } },
+        ]),
+        YAHOO_CODES_JSON: JSON.stringify(["0050.TW"]),
+        YAHOO_JSON_0: yahooPayload(109.0, 108.9),
+        YAHOO_JSON_CACHE_0: "",
+        TWSE_STOCKS: "",
+    });
+
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout).quotes[0], {
+        symbol: "0050.TW",
+        price: "109.00",
+        change: "+0.10",
+        changePct: "+0.09%",
+        direction: "up",
+    });
+});
+
+test("a quote whose sources all fail keeps its last good value while others update", () => {
+    const lastGood = { symbol: "0050.TW", price: "108.50", change: "-0.40", changePct: "-0.37%", direction: "down" };
+    const result = runNormalizer({
+        QUOTE_DEFS_JSON: JSON.stringify([
+            { symbol: "VWRA.L", source: "yahoo", code: "VWRA.L" },
+            { symbol: "0050.TW", source: "twse_stock", code: "0050.tw" },
+        ]),
+        YAHOO_CODES_JSON: JSON.stringify(["VWRA.L"]),
+        YAHOO_JSON_0: yahooPayload(189.92, 187.42),
+        YAHOO_JSON_CACHE_0: "",
+        TWSE_STOCKS: "",
+        FINAL_CACHE_JSON: JSON.stringify({ updatedAt: "10/16 13:30:00", quotes: [lastGood] }),
+    });
+
+    assert.equal(result.status, 0, result.stderr);
+    const quotes = JSON.parse(result.stdout).quotes;
+    assert.equal(quotes[0].price, "189.92");
+    assert.deepEqual(quotes[1], lastGood);
+});
+
+test("twii last-good fallback ignores a cached night quote during day hours", () => {
+    const cachedNight = { symbol: "TWII 夜", price: "49,346", change: "+677.00", changePct: "+1.39%", direction: "up" };
+    const run = (now) =>
+        runNormalizer({
+            QUOTE_DEFS_JSON: JSON.stringify([{ symbol: "VWRA.L", source: "yahoo", code: "VWRA.L" }, TWII_DEF]),
+            YAHOO_CODES_JSON: JSON.stringify(["VWRA.L"]),
+            YAHOO_JSON_0: yahooPayload(189.92, 187.42),
+            YAHOO_JSON_CACHE_0: "",
+            TWSE_INDEX: "",
+            TAIFEX_NIGHT_TXF: "",
+            TAIPEI_NOW: now,
+            FINAL_CACHE_JSON: JSON.stringify({ updatedAt: "", quotes: [cachedNight] }),
+        });
+
+    const dayResult = run("2026-10-07T10:08:00+08:00");
+    assert.equal(dayResult.status, 0, dayResult.stderr);
+    assert.equal(JSON.parse(dayResult.stdout).quotes[1].price, "--");
+
+    const nightResult = run("2026-10-07T21:00:00+08:00");
+    assert.equal(nightResult.status, 0, nightResult.stderr);
+    assert.deepEqual(JSON.parse(nightResult.stdout).quotes[1], cachedNight);
+});
+
+test("a live fallback wins over the primary's stale yahoo cache", () => {
+    const result = runNormalizer({
+        QUOTE_DEFS_JSON: JSON.stringify([
+            {
+                symbol: "BTC/USD",
+                source: "yahoo",
+                code: "BTC-USD",
+                priceDigits: 0,
+                changeDigits: 0,
+                fallback: { source: "kraken", code: "XBTUSD" },
+            },
+        ]),
+        YAHOO_CODES_JSON: JSON.stringify(["BTC-USD"]),
+        YAHOO_JSON_0: "",
+        YAHOO_JSON_CACHE_0: yahooPayload(63769.595, 62764.205),
+        KRAKEN_CODES_JSON: JSON.stringify(["XBTUSD"]),
+        KRAKEN_JSON_0: krakenPayload("81450.10000", "81500.90000"),
+    });
+
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(JSON.parse(result.stdout).quotes[0].price, "81,450");
+});

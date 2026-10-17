@@ -7,21 +7,25 @@ const QUOTE_DEFS = [
     { symbol: "AVES", source: "yahoo", code: "AVES" },
     { symbol: "AGGU.L", source: "yahoo", code: "AGGU.L" },
     { symbol: "IB01.L", source: "yahoo", code: "IB01.L" },
-    { symbol: "TWII", source: "twse_index", code: "tse_t00.tw", nightFutures: "TXF", nightSymbol: "TWII 夜", priceDigits: 0, changeDigits: 2 },
-    { symbol: "0050.TW", source: "twse_stock", code: "0050.tw" },
+    { symbol: "TWII", source: "twse_index", code: "tse_t00.tw", nightFutures: "TXF", nightSymbol: "TWII 夜", priceDigits: 0, changeDigits: 2, fallback: { source: "yahoo", code: "^TWII" } },
+    { symbol: "0050.TW", source: "twse_stock", code: "0050.tw", fallback: { source: "yahoo", code: "0050.TW" } },
     { symbol: "S&P500", source: "yahoo", code: "^GSPC", priceDigits: 0, changeDigits: 2 },
-    { symbol: "BTC/USD", source: "yahoo", code: "BTC-USD", priceDigits: 0, changeDigits: 0 },
-    { symbol: "ETH/USD", source: "yahoo", code: "ETH-USD", priceDigits: 0, changeDigits: 2 },
+    { symbol: "BTC/USD", source: "yahoo", code: "BTC-USD", priceDigits: 0, changeDigits: 0, fallback: { source: "kraken", code: "XBTUSD" } },
+    { symbol: "ETH/USD", source: "yahoo", code: "ETH-USD", priceDigits: 0, changeDigits: 2, fallback: { source: "kraken", code: "ETHUSD" } },
     { symbol: "USD/TWD", source: "yahoo", code: "TWD=X" },
 ];
 
-const sourceCodes = QUOTE_DEFS.reduce((groups, quote) => {
+// 主來源與 fallback 來源一起分組，fallback 的上游也會每次抓。
+const sourceCodes = QUOTE_DEFS.flatMap((quote) => [quote, quote.fallback].filter(Boolean)).reduce((groups, quote) => {
     groups[quote.source] = groups[quote.source] || [];
-    groups[quote.source].push(quote.code);
+    if (!groups[quote.source].includes(quote.code)) {
+        groups[quote.source].push(quote.code);
+    }
     return groups;
 }, {});
 
 const YAHOO_CODES = sourceCodes.yahoo || [];
+const KRAKEN_CODES = sourceCodes.kraken || [];
 const TWSE_STOCK_CODES = sourceCodes.twse_stock || [];
 const TWSE_INDEX_CODES = sourceCodes.twse_index || [];
 const TAIFEX_NIGHT_CIDS = [...new Set(QUOTE_DEFS.map((quote) => quote.nightFutures).filter(Boolean))];
@@ -42,6 +46,9 @@ const YAHOO_FETCH_EXPORTS = YAHOO_CODES.map(
 const YAHOO_CACHE_EXPORTS = YAHOO_CODES.map(
     (code, index) => `export YAHOO_JSON_CACHE_${index}="$(read_market_cache ${JSON.stringify(`yahoo-${code}`)})"`,
 ).join("\n");
+const KRAKEN_FETCH_EXPORTS = KRAKEN_CODES.map(
+    (code, index) => `export KRAKEN_JSON_${index}="$(fetch_kraken ${JSON.stringify(code)})"`,
+).join("\n");
 const TAIFEX_NIGHT_FETCH_EXPORTS = TAIFEX_NIGHT_CIDS.map(
     (cid) => `export TAIFEX_NIGHT_${cid}="$(fetch_taifex_night ${JSON.stringify(cid)})"`,
 ).join("\n");
@@ -56,6 +63,7 @@ TAIPEI_TZ = timezone(timedelta(hours=8))
 
 quote_defs = json.loads(os.environ.get("QUOTE_DEFS_JSON", "[]"))
 yahoo_codes = json.loads(os.environ.get("YAHOO_CODES_JSON", "[]"))
+kraken_codes = json.loads(os.environ.get("KRAKEN_CODES_JSON", "[]"))
 
 def placeholder(symbol):
     return {
@@ -193,6 +201,26 @@ def parse_yahoo(quote_def, payload, cached_payload):
     pct_value = (change_value / previous_close) * Decimal("100")
     return build_quote(quote_def, current_price, change_value, pct_value)
 
+def parse_kraken(quote_def, payload):
+    parsed = load_json(payload)
+    if not isinstance(parsed, dict) or parsed.get("error"):
+        return placeholder(quote_def["symbol"])
+
+    # 回傳的 key 是 Kraken 內部名稱（XBTUSD → XXBTZUSD），一次只查一對，直接取唯一一筆。
+    entries = list((parsed.get("result") or {}).values())
+    if len(entries) != 1 or not isinstance(entries[0], dict):
+        return placeholder(quote_def["symbol"])
+
+    # o 是當天 UTC 00:00 開盤價，與 Yahoo 加密幣的 chartPreviousClose 同一個基準。
+    current_price = to_decimal((entries[0].get("c") or [None])[0])
+    open_price = to_decimal(entries[0].get("o"))
+    if current_price is None or open_price is None or open_price == 0:
+        return placeholder(quote_def["symbol"])
+
+    change_value = current_price - open_price
+    pct_value = (change_value / open_price) * Decimal("100")
+    return build_quote(quote_def, current_price, change_value, pct_value)
+
 def find_twse_entry(payload, code):
     parsed = load_json(payload)
     if not parsed:
@@ -305,34 +333,76 @@ taifex_night_payloads = {
     if quote_def.get("nightFutures")
 }
 
-try:
-    quotes = []
+kraken_payloads = {
+    code: os.environ.get(f"KRAKEN_JSON_{index}", "")
+    for index, code in enumerate(kraken_codes)
+}
 
+def parse_source(quote_def, use_cache=True):
+    try:
+        if quote_def["source"] == "yahoo":
+            return parse_yahoo(
+                quote_def,
+                yahoo_payloads.get(quote_def["code"], ""),
+                yahoo_cached_payloads.get(quote_def["code"], "") if use_cache else "",
+            )
+        if quote_def["source"] == "kraken":
+            return parse_kraken(quote_def, kraken_payloads.get(quote_def["code"], ""))
+        if quote_def["source"] == "twse_stock":
+            return parse_twse_stock(quote_def, twse_stocks_payload)
+        if quote_def["source"] == "twse_index":
+            return parse_twse_index(
+                quote_def,
+                twse_index_payload,
+                taifex_night_payloads.get(quote_def.get("nightFutures"), ""),
+            )
+    except Exception:
+        pass
+    return placeholder(quote_def["symbol"])
+
+def is_placeholder(quote):
+    return (quote.get("price") or "--") == "--"
+
+def last_good_quote(quote_def, cached_quotes):
+    # 日盤時段只接受現貨的舊值，理由同 parse_taifex_night 的時段硬閘。
+    symbols = {quote_def["symbol"]}
+    if quote_def.get("nightSymbol") and not is_twse_day_hours(taipei_now()):
+        symbols.add(quote_def["nightSymbol"])
+    for cached in cached_quotes:
+        if isinstance(cached, dict) and cached.get("symbol") in symbols and not is_placeholder(cached):
+            return cached
+    return None
+
+try:
+    cached_raw = (os.environ.get("FINAL_CACHE_JSON") or "").strip()
+    try:
+        cached_quotes = (load_json(cached_raw) or {}).get("quotes") or []
+    except Exception:
+        cached_quotes = []
+
+    quotes = []
+    has_real = False
+
+    # 每筆依序試：主來源即時值 → fallback 即時值 → 主來源快取 → fallback 快取 → 上一次畫面上的成功值。
+    # 即時值要先於快取：Yahoo 的逐筆快取幾乎永遠存在，先吃快取的話 fallback 永遠輪不到。
     for quote_def in quote_defs:
-        try:
-            if quote_def["source"] == "yahoo":
-                quote = parse_yahoo(
-                    quote_def,
-                    yahoo_payloads.get(quote_def["code"], ""),
-                    yahoo_cached_payloads.get(quote_def["code"], ""),
-                )
-            elif quote_def["source"] == "twse_stock":
-                quote = parse_twse_stock(quote_def, twse_stocks_payload)
-            elif quote_def["source"] == "twse_index":
-                quote = parse_twse_index(
-                    quote_def,
-                    twse_index_payload,
-                    taifex_night_payloads.get(quote_def.get("nightFutures"), ""),
-                )
-            else:
-                quote = placeholder(quote_def["symbol"])
-        except Exception:
-            quote = placeholder(quote_def["symbol"])
+        fallback = quote_def.get("fallback")
+        candidates = [quote_def]
+        if fallback:
+            candidates.append(dict(quote_def, source=fallback["source"], code=fallback["code"]))
+
+        quote = placeholder(quote_def["symbol"])
+        for use_cache in (False, True):
+            for candidate in candidates:
+                if is_placeholder(quote):
+                    quote = parse_source(candidate, use_cache)
+
+        if is_placeholder(quote):
+            quote = last_good_quote(quote_def, cached_quotes) or quote
+        else:
+            has_real = True
 
         quotes.append(quote)
-
-    has_real = any((quote.get("price") or "--") != "--" for quote in quotes)
-    cached_raw = (os.environ.get("FINAL_CACHE_JSON") or "").strip()
 
     if has_real:
         result = {
@@ -422,6 +492,11 @@ fetch_yahoo() {
   fi
 }
 
+fetch_kraken() {
+  curl -sf --connect-timeout 3 --max-time 6 \
+    "https://api.kraken.com/0/public/Ticker?pair=$1" 2>/dev/null || return 0
+}
+
 # MarketType 1 = 夜盤；回傳該商品所有到期月，近月由 Python 挑。
 fetch_taifex_night() {
   local cid=$1
@@ -445,8 +520,10 @@ TWSE_INDEX=$(curl -sf --connect-timeout 3 --max-time 6 "https://mis.twse.com.tw/
 
 export QUOTE_DEFS_JSON=${JSON.stringify(JSON.stringify(QUOTE_DEFS))}
 export YAHOO_CODES_JSON=${JSON.stringify(JSON.stringify(YAHOO_CODES))}
+export KRAKEN_CODES_JSON=${JSON.stringify(JSON.stringify(KRAKEN_CODES))}
 ${YAHOO_CACHE_EXPORTS}
 ${YAHOO_FETCH_EXPORTS}
+${KRAKEN_FETCH_EXPORTS}
 ${TAIFEX_NIGHT_FETCH_EXPORTS}
 export TWSE_STOCKS
 export TWSE_INDEX
