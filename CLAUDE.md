@@ -39,7 +39,7 @@ ls ~/Library/Caches/uebersicht-stock-widget/
    每筆 fetch 都會在 `~/Library/Caches/uebersicht-stock-widget/` 下讀寫單純的純文字快取（放這裡而非 `/tmp` 是因為 macOS 開機會清 `/tmp`）。
 3. **Python normalizer** — bash 最後呼叫 `python3` 執行內嵌的 `PYTHON_NORMALIZER_SCRIPT`，所有 payload 都用環境變數傳入（`YAHOO_JSON_*`、`YAHOO_JSON_CACHE_*`、`TWSE_STOCKS`、`TAIFEX_NIGHT_*` 等）。Python 解析各來源、用 `Decimal` + `ROUND_HALF_UP` 做格式化，最後輸出一個 `{symbol, price, change, changePct, direction}` 的 JSON array。
 
-`render({output})` 解析該 JSON，排版成固定的兩欄 grid（`COLUMN_SIZE = 6`）。若 `output` 為空（第一次 refresh、bash 還沒跑完）就用 `LIVE_PLACEHOLDER_QUOTES` 顯示 `--`。
+`render({output})` 解析該 JSON，排版成固定的兩欄 grid（`COLUMN_SIZE = 5`）。若 `output` 為空（第一次 refresh、bash 還沒跑完）就用 `LIVE_PLACEHOLDER_QUOTES` 顯示 `--`。
 
 ### 新增/修改報價
 
@@ -50,7 +50,7 @@ ls ~/Library/Caches/uebersicht-stock-widget/
 - 可選的 `nightFutures` / `nightSymbol`（只有 `twse_index` 吃）：見下方「TWII 夜盤切換」
 - 可選的 `fallback: { source, code }`：主來源解析失敗時改用的第二來源（`source` 可為 `yahoo` 或 `kraken`），見下方「每筆報價的備援順序」
 
-Grid 分兩欄：前 `COLUMN_SIZE` 筆放左欄、其餘放右欄。目前 11 筆（左 6、右 5）；超過 `2 * COLUMN_SIZE` = 12 筆時右欄會比左欄長，需一併調整 `COLUMN_SIZE`。
+Grid 分兩欄：前 `COLUMN_SIZE` 筆放左欄、其餘放右欄。目前 10 筆、左右各 5：左欄是海外 ETF、右欄是 TWII／台股／加密幣／匯率。增減報價時一併調整 `COLUMN_SIZE`，讓這個分組不被擠歪。
 
 ### 每筆報價的備援順序
 
@@ -63,7 +63,7 @@ Python 對每筆依序試：主來源即時值 → `fallback` 即時值 → 主�
 | BTC/USD、ETH/USD | Yahoo（含逐筆快取） | Kraken |
 | 其餘 Yahoo 標的 | Yahoo（含逐筆快取） | 無，只有上次成功值 |
 
-- fallback 的上游每次 refresh 都會抓（不是失敗才抓），Yahoo 因此每次共 11 個請求（2026-11-19 移除 AGGU.L 前是 12 個）；2026-10-17 以 12 個請求連跑數次沒有 429。
+- fallback 的上游每次 refresh 都會抓（不是失敗才抓），Yahoo 因此每次共 10 個請求（2026-11-19 移除 AGGU.L、S&P500 前是 12 個）；2026-10-17 以 12 個請求連跑數次沒有 429。
 - 「上次成功值」以 symbol 比對；TWII 在日盤時段只接受 `TWII` 的舊值、不接受 `TWII 夜`，理由同下方的時段硬閘。
 - 整片都失敗時（沒有任何一筆是即時值）維持舊行為：原樣印出 `final.json`，不覆寫它。
 - 舊值不會標示成過期；上游長期封鎖時畫面會一直停在最後一次的數字。
