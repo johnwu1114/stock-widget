@@ -50,7 +50,7 @@ ls ~/Library/Caches/uebersicht-stock-widget/
 - 可選的 `nightFutures` / `nightSymbol`（只有 `twse_index` 吃）：見下方「TWII 夜盤切換」
 - 可選的 `fallback: { source, code }`：主來源解析失敗時改用的第二來源（`source` 可為 `yahoo` 或 `kraken`），見下方「每筆報價的備援順序」
 
-Grid 預期剛好 `2 * COLUMN_SIZE` = 12 筆 — 若改變數量需一併調整 `COLUMN_SIZE`。
+Grid 分兩欄：前 `COLUMN_SIZE` 筆放左欄、其餘放右欄。目前 11 筆（左 6、右 5）；超過 `2 * COLUMN_SIZE` = 12 筆時右欄會比左欄長，需一併調整 `COLUMN_SIZE`。
 
 ### 每筆報價的備援順序
 
@@ -59,11 +59,11 @@ Python 對每筆依序試：主來源即時值 → `fallback` 即時值 → 主�
 | 報價 | 主來源 | fallback |
 | --- | --- | --- |
 | TWII | TWSE（夜盤時段為 TAIFEX，失敗退回現貨） | Yahoo `^TWII` |
-| 0050.TW | TWSE | Yahoo `0050.TW` |
+| 009816.TW | TWSE | Yahoo `009816.TW` |
 | BTC/USD、ETH/USD | Yahoo（含逐筆快取） | Kraken |
 | 其餘 Yahoo 標的 | Yahoo（含逐筆快取） | 無，只有上次成功值 |
 
-- fallback 的上游每次 refresh 都會抓（不是失敗才抓），Yahoo 因此每次共 12 個請求；2026-10-17 連跑數次沒有 429。
+- fallback 的上游每次 refresh 都會抓（不是失敗才抓），Yahoo 因此每次共 11 個請求（2026-11-19 移除 AGGU.L 前是 12 個）；2026-10-17 以 12 個請求連跑數次沒有 429。
 - 「上次成功值」以 symbol 比對；TWII 在日盤時段只接受 `TWII` 的舊值、不接受 `TWII 夜`，理由同下方的時段硬閘。
 - 整片都失敗時（沒有任何一筆是即時值）維持舊行為：原樣印出 `final.json`，不覆寫它。
 - 舊值不會標示成過期；上游長期封鎖時畫面會一直停在最後一次的數字。
