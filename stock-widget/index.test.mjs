@@ -395,6 +395,30 @@ test("twse stock falls back to yahoo when the TWSE fetch fails", () => {
     });
 });
 
+test("twse stock uses trade.z when the latest snapshot has no trade", () => {
+    const result = runNormalizer({
+        QUOTE_DEFS_JSON: JSON.stringify([
+            { symbol: "009816.TW", source: "twse_stock", code: "009816.tw", fallback: { source: "yahoo", code: "009816.TW" } },
+        ]),
+        YAHOO_CODES_JSON: JSON.stringify(["009816.TW"]),
+        // Yahoo 開盤初期還停在昨天：價格是昨收、昨收是前天收盤。
+        YAHOO_JSON_0: yahooPayload(13.5, 14.04),
+        YAHOO_JSON_CACHE_0: "",
+        TWSE_STOCKS: JSON.stringify({
+            msgArray: [{ c: "009816", ch: "009816.tw", z: "-", y: "13.5000", trade: { t: "09:13:24", v: 1, z: "13.0500", ft: 20 } }],
+        }),
+    });
+
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout).quotes[0], {
+        symbol: "009816.TW",
+        price: "13.05",
+        change: "-0.45",
+        changePct: "-3.33%",
+        direction: "down",
+    });
+});
+
 test("a quote whose sources all fail keeps its last good value while others update", () => {
     const lastGood = { symbol: "0050.TW", price: "108.50", change: "-0.40", changePct: "-0.37%", direction: "down" };
     const result = runNormalizer({

@@ -243,7 +243,11 @@ def parse_twse_stock(quote_def, payload):
     if not entry:
         return placeholder(quote_def["symbol"])
 
+    # 最近一個快照沒有成交時 z 是 "-"，最後一筆成交價改放在 trade.z。
     current_price = to_decimal(entry.get("z"))
+    trade = entry.get("trade")
+    if current_price is None and isinstance(trade, dict):
+        current_price = to_decimal(trade.get("z"))
     previous_close = to_decimal(entry.get("y"))
     if current_price is None or previous_close is None or previous_close == 0:
         return placeholder(quote_def["symbol"])
