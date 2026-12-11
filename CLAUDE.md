@@ -8,6 +8,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 `GettingStarted.jsx` 是 Übersicht 內建的範例，可忽略。真正的 widget 是 `stock-widget/`。
 
+另有同一套邏輯的 iPhone 版：[scriptable/src/stock-widget.js](scriptable/src/stock-widget.js)，見下方「Scriptable 版（iPhone）」。
+
+⚠️ Übersicht 不只載入 `.jsx`：任何 `.js`／`.jsx`／`.coffee` 都會被當成 widget，只有路徑含 `/node_modules/`、`/src/`、`/lib/` 的不載入（`/Applications/Übersicht.app/Contents/Resources/server.js` 的 `isWidgetPath`，2026-12-12 查證）。不是 widget 的 `.js` 一律放在 `src/` 底下。
+
 ## 指令
 
 ```bash
@@ -16,6 +20,9 @@ node --test stock-widget/index.test.mjs
 
 # 依測試名稱跑單一測試
 node --test --test-name-pattern="yahoo parser falls back" stock-widget/index.test.mjs
+
+# 跑 Scriptable 版的測試（含與 Python normalizer 的對拍）
+node --test scriptable/src/stock-widget.test.mjs
 
 # 檢視 widget 寫入的快取
 ls ~/Library/Caches/uebersicht-stock-widget/
@@ -43,7 +50,7 @@ ls ~/Library/Caches/uebersicht-stock-widget/
 
 ### 新增/修改報價
 
-只改 `QUOTE_DEFS`。各 source 的 export 清單與 Python 環境變數佈局都是從這裡衍生的。每筆設定包含：
+只改 `QUOTE_DEFS`。各 source 的 export 清單與 Python 環境變數佈局都是從這裡衍生的。Scriptable 版有一份照抄的 `QUOTE_DEFS`／`COLUMN_SIZE`，兩邊要一起改，否則 `scriptable/src/stock-widget.test.mjs` 會失敗。每筆設定包含：
 - `source`：`yahoo` | `twse_stock` | `twse_index`（`kraken` 只能放在 `fallback`）
 - `code`：對應來源的代碼（例如 `VWRA.L`、`^GSPC`、`tse_t00.tw`、`BTC-USD`、`TWD=X`）。Yahoo 的 code 會經 `encodeURIComponent` 進 URL，所以 `^GSPC` 這種可以直接寫。
 - 可選的 `priceDigits` / `changeDigits` / `pctDigits`（預設 2）
@@ -105,6 +112,21 @@ TWII 現貨 13:30 收盤，夜盤（15:00–隔日 05:00）只有期貨在交易
 
 - 夜盤漲跌以 `CRefPrice`（期貨日盤收盤價）為基準，**不是**現貨收盤價——期貨與現貨之間有基差（實測約 +200 點），拿現貨當基準會把基差也算成漲幅。
 - 夜盤抓取失敗或近月沒有成交（`CLastPrice` 為空或 0）時退回現貨。
+
+## Scriptable 版（iPhone）
+
+[scriptable/src/stock-widget.js](scriptable/src/stock-widget.js) 是同一條 pipeline 的單檔 JS 版本，整份貼進 iPhone 的 Scriptable 就能用。iOS 上沒有 bash／python，所以抓取、正規化、排版全部改用 JS 重寫，行為以 Übersicht 版為準：
+
+- 純邏輯核心（`buildRequests`、各來源 parser、`normalize`）不碰 Scriptable 全域物件，Node 可直接 `require`。檔尾只有在 `typeof ListWidget !== "undefined"` 時才跑 `main`。
+- 數字格式化用字串＋`BigInt` 模擬 Python `Decimal`（中間運算 28 位、ROUND_HALF_EVEN，最後 quantize 用 ROUND_HALF_UP）。不要改成 `toFixed`：`(1.005).toFixed(2)` 是 `1.00`，Python 是 `1.01`。
+- 快取放在 `FileManager.local().documentsDirectory()/stock-widget/`。不放 `cacheDirectory()`，因為 iOS 會清掉它。
+- 跟 Übersicht 版刻意不同的地方：
+  - 15 個請求並行送出。
+  - 底部顯示「更新於 HH:mm」：iOS 決定什麼時候刷新，不保證 15 分鐘一次。
+  - medium 不顯示漲跌值。
+  - small 只顯示一欄：widget 參數填 `left` 顯示左欄，其他值顯示右欄。
+- 測試會從 `index.jsx` 抽出 Python normalizer，用同一組輸入對拍 JS 版，並逐欄比對 `QUOTE_DEFS`。只要改了 Python 的正規化規則，JS 版也要跟著改。
+- 2026-12-12 在 Mac 用 Node 模擬 `Request`，與 Übersicht command 同時抓真實上游，10 筆輸出完全一致。iPhone 實機的版面與電信 IP 會不會被 Yahoo 429，當時還沒驗證。
 
 ## 測試注意事項
 
