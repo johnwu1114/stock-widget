@@ -420,6 +420,46 @@ function addText(stack, text, size, color, regular = false) {
     return element;
 }
 
+function addQuoteCell(row, quote, large, symbolSize, numberSize) {
+    const cell = row.addStack();
+    cell.layoutVertically();
+    cell.spacing = large ? 1 : 0;
+    if (!quote) {
+        // 兩欄筆數不同時補一格空白，讓欄寬照樣平分。
+        cell.addStack().addSpacer(null);
+        return;
+    }
+    const color = new Color(quote.direction === "up" ? "3ddc69" : "ff513f");
+    const label = cell.addStack();
+    label.layoutHorizontally();
+    label.spacing = 3;
+    addText(label, quote.direction === "up" ? "▲" : "▼", numberSize, color);
+    addText(label, quote.symbol, symbolSize, new Color("ececec"));
+    const prices = cell.addStack();
+    prices.layoutHorizontally();
+    addText(prices, quote.price, numberSize, new Color("ffffff", 0.9));
+    prices.addSpacer(null);
+    addText(prices, quote.changePct, numberSize, color);
+    if (large) {
+        const change = cell.addStack();
+        change.layoutHorizontally();
+        change.addSpacer(null);
+        addText(change, quote.change, numberSize, color);
+    }
+}
+
+function addDivider(grid, count, gap) {
+    const row = grid.addStack();
+    row.layoutHorizontally();
+    row.spacing = gap;
+    for (let index = 0; index < count; index += 1) {
+        const line = row.addStack();
+        line.size = new Size(0, 0.5);
+        line.backgroundColor = new Color("ffffff", 0.18);
+        line.addSpacer(null);
+    }
+}
+
 function createWidget(output, family, parameter, lastSuccess, now) {
     const widget = new ListWidget();
     widget.setPadding(8, 10, 6, 10);
@@ -440,47 +480,28 @@ function createWidget(output, family, parameter, lastSuccess, now) {
         return widget;
     }
     const columns = selectColumns(data.quotes, family, parameter);
+    const rowCount = Math.max(0, ...columns.map((quotes) => quotes.length));
+    const columnGap = columns.length === 2 ? 12 : 0;
+    const symbolSize = large ? 14 : 9.5;
+    const numberSize = large ? 12 : 8;
+    // 欄寬不寫死：每格都含彈性 spacer，iOS 會把 widget 寬度平分給各欄（寫死 130pt 在寬螢幕右側會空一塊）。
+    // 以列為單位排版，左右兩格同列對齊；large 的列距用彈性 spacer 撐滿高度。
+    // medium 高度只有約 155pt，彈性 spacer 有最小長度，放進去可能擠爆，所以維持固定列距。
     const grid = widget.addStack();
-    grid.layoutHorizontally();
-    grid.spacing = columns.length === 2 ? 10 : 0;
-    const symbolSize = large ? 13 : 9.5;
-    const numberSize = large ? 11 : 8;
-    // 固定相同欄寬，使兩欄不會因數字長度而互相擠壓；small 可用寬度更小。
-    const columnWidth = family === "small" ? 120 : 130;
-    for (const quotes of columns) {
-        const column = grid.addStack();
-        column.layoutVertically();
-        column.size = new Size(columnWidth, 0);
-        column.spacing = large ? 10 : 1;
-        quotes.forEach((quote, index) => {
-            const block = column.addStack();
-            block.layoutVertically();
-            block.spacing = large ? 1 : 0;
-            const color = new Color(quote.direction === "up" ? "3ddc69" : "ff513f");
-            const label = block.addStack();
-            label.layoutHorizontally();
-            label.spacing = 3;
-            addText(label, quote.direction === "up" ? "▲" : "▼", numberSize, color);
-            addText(label, quote.symbol, symbolSize, new Color("ececec"));
-            const prices = block.addStack();
-            prices.layoutHorizontally();
-            addText(prices, quote.price, numberSize, new Color("ffffff", 0.9));
-            prices.addSpacer(null);
-            addText(prices, quote.changePct, numberSize, color);
-            if (large) {
-                const change = block.addStack();
-                change.layoutHorizontally();
-                change.addSpacer(null);
-                addText(change, quote.change, numberSize, color);
-            }
-            if (index < quotes.length - 1) {
-                const line = block.addStack();
-                line.size = new Size(columnWidth, 0.5);
-                line.backgroundColor = new Color("ffffff", 0.18);
-            }
-        });
+    grid.layoutVertically();
+    grid.spacing = large ? 0 : 1;
+    for (let index = 0; index < rowCount; index += 1) {
+        if (index > 0) {
+            if (large) grid.addSpacer(null);
+            addDivider(grid, columns.length, columnGap);
+            if (large) grid.addSpacer(null);
+        }
+        const row = grid.addStack();
+        row.layoutHorizontally();
+        row.spacing = columnGap;
+        for (const quotes of columns) addQuoteCell(row, quotes[index], large, symbolSize, numberSize);
     }
-    widget.addSpacer(null);
+    widget.addSpacer(large ? 6 : null);
     addText(widget, `更新於 ${successTime(lastSuccess)}`, large ? 10 : 8, new Color("ffffff", 0.45), true).rightAlignText();
     return widget;
 }

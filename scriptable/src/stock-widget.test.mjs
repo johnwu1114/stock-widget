@@ -408,6 +408,13 @@ test("UI 冒煙：small／medium／large 完整 main、欄位、顏色、時間�
             assert.ok(runtime.texts.every((element) => element.lineLimit === 1 && element.minimumScaleFactor === 0.55));
             assert.ok(runtime.texts.some((element) => element.textColor.hex === "3ddc69"));
             if (family !== "small" || parameter !== "left") assert.ok(runtime.texts.some((element) => element.textColor.hex === "ff513f"));
+            // 2026-12-13 實機跑版：欄寬寫死 130pt，寬螢幕的 large 右側空一塊、下半部也空著。
+            const stacks = [];
+            const walk = (node) => { if (node.children) { stacks.push(node); node.children.forEach(walk); } };
+            walk(result.widget);
+            assert.ok(stacks.every((stack) => !stack.size || stack.size.width === 0), "欄寬不得寫死，要讓 iOS 依 widget 寬度平分");
+            const grid = result.widget.children.find((child) => child.children);
+            assert.equal(grid.children.some((child) => child.spacer === null), family === "large", "只有 large 用彈性列距撐滿高度");
             for (const request of runtime.requests) {
                 assert.equal(request.timeoutInterval, 6);
                 const spec = core.buildRequests().find((spec) => spec.url === request.url);
