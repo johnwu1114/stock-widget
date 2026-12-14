@@ -318,7 +318,8 @@ function makeRuntime({ family = "medium", parameter = "", runsInWidget = true, f
     class ListWidget extends Stack {
         constructor() { super(true); widgets.push(this); }
         setPadding(...values) { assert.equal(values.length, 4); }
-        async presentMedium() { state.preview += 1; }
+        async presentMedium() { state.preview += 1; state.previewFamily = "medium"; }
+        async presentLarge() { state.preview += 1; state.previewFamily = "large"; }
     }
     const fm = {
         documentsDirectory: () => "/documents",
@@ -416,6 +417,7 @@ test("UI 冒煙：small／medium／large 完整 main、欄位、顏色、時間�
             assert.ok(stacks.every((stack) => !stack.size || stack.size.width === 0), "欄寬不得寫死，要讓 iOS 依 widget 寬度平分");
             const grid = result.widget.children.find((child) => child.children);
             assert.equal(grid.children.some((child) => child.spacer === null), family === "large", "只有 large 用彈性列距撐滿高度");
+            if (family === "large") assert.equal(grid.children.at(-1).spacer, null, "large 最後一列後面要有彈性 spacer，底部時間才不會貼著最後一列");
             for (const request of runtime.requests) {
                 assert.equal(request.timeoutInterval, 6);
                 const spec = core.buildRequests().find((spec) => spec.url === request.url);
@@ -430,10 +432,12 @@ test("UI 冒煙：small／medium／large 完整 main、欄位、顏色、時間�
     }
 });
 
-test("UI 冒煙：App 手動執行強制 medium 預覽，空 output 顯示佔位", async () => {
+test("UI 冒煙：App 手動執行強制 large 預覽，空 output 顯示佔位", async () => {
     const runtime = makeRuntime({ family: "small", parameter: "left", runsInWidget: false, responder: fixtureResponder });
     await runtime.api.main(NIGHT_NOW);
     assert.equal(runtime.state.preview, 1);
+    assert.equal(runtime.state.previewFamily, "large");
+    assert.ok(runtime.texts.some((element) => element.text === "+1.00"), "預覽要用 large 版面（含漲跌值）");
     assert.ok(runtime.texts.some((element) => element.text === "USD/TWD"));
     const empty = makeRuntime();
     empty.api.createWidget("", "medium", "", "", NIGHT_NOW);

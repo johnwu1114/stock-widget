@@ -124,8 +124,9 @@ TWII 現貨 13:30 收盤，夜盤（15:00–隔日 05:00）只有期貨在交易
   - 15 個請求並行送出。
   - 底部顯示「更新於 HH:mm」：iOS 決定什麼時候刷新，不保證 15 分鐘一次。
   - medium 不顯示漲跌值。
+  - 在 Scriptable App 內手動執行時預覽 large，與主畫面實際使用的尺寸相同。
   - small 只顯示一欄：widget 參數填 `left` 顯示左欄，其他值顯示右欄。
-- 版面不要寫死欄寬：每一格都放彈性 spacer，iOS 才會依 widget 寬度平分各欄。2026-12-13 在 iPhone 上實測，欄寬寫死 130pt 時，large 右側空一塊、下半部也空著。large 的列距也用彈性 spacer 撐滿高度；medium 只有約 155pt 高，維持固定列距。
+- 版面不要寫死欄寬：每一格都放彈性 spacer，iOS 才會依 widget 寬度平分各欄。2026-12-13 在 iPhone 上實測，欄寬寫死 130pt 時，large 右側空一塊、下半部也空著。large 的列距也用彈性 spacer 撐滿高度，最後一列後面也要放一個，否則底部時間會貼著最後一列。medium 只有約 155pt 高，維持固定列距。左右 padding 16pt，與 iOS 內建 widget 相同；只留 10pt 時文字會貼到圓角。
 - widget 左下角顯示 `SCRIPT_VERSION`，改版面或行為時要遞增。手機上的程式要使用者自己貼進 Scriptable，從截圖看不出貼的是不是新版。2026-12-14 使用者回報「還是跑版」，量了截圖的分隔線，位置與舊版逐像素相同，才知道手機上跑的仍是舊版。
 - 測試會從 `index.jsx` 抽出 Python normalizer，用同一組輸入對拍 JS 版，並逐欄比對 `QUOTE_DEFS`。只要改了 Python 的正規化規則，JS 版也要跟著改。
 - 2026-12-12 在 Mac 用 Node 模擬 `Request`，與 Übersicht command 同時抓真實上游，10 筆輸出完全一致。iPhone 實機的版面與電信 IP 會不會被 Yahoo 429，當時還沒驗證。

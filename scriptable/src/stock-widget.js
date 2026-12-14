@@ -3,7 +3,7 @@
 const COLUMN_SIZE = 5;
 const REFRESH_INTERVAL = 900000;
 // 顯示在 widget 左下角。改版面或行為就遞增：手機上跑的是不是新版，看截圖就分得出來。
-const SCRIPT_VERSION = "v3";
+const SCRIPT_VERSION = "v4";
 const QUOTE_DEFS = [
     { symbol: "VALU.L", source: "yahoo", code: "VALU.L" },
     { symbol: "USSC.L", source: "yahoo", code: "USSC.L" },
@@ -473,7 +473,8 @@ function addFooter(widget, lastSuccess, size) {
 
 function createWidget(output, family, parameter, lastSuccess, now) {
     const widget = new ListWidget();
-    widget.setPadding(8, 10, 6, 10);
+    // 左右 16pt 與 iOS 內建 widget 一致；只留 10pt 時文字會貼到圓角（2026-12-14 實機截圖）。
+    widget.setPadding(12, 16, 10, 16);
     widget.refreshAfterDate = new Date(now.getTime() + REFRESH_INTERVAL);
     const gradient = new LinearGradient();
     gradient.colors = [new Color("2d2d2f", 0.96), new Color("0b0b0c", 0.94)];
@@ -512,7 +513,9 @@ function createWidget(output, family, parameter, lastSuccess, now) {
         row.spacing = columnGap;
         for (const quotes of columns) addQuoteCell(row, quotes[index], large, symbolSize, numberSize);
     }
-    widget.addSpacer(large ? 6 : null);
+    // 最後一列後面也放一個彈性 spacer，底部時間才不會貼著最後一列（列距約 32pt、底部只剩 10pt）。
+    if (large) grid.addSpacer(null);
+    widget.addSpacer(large ? 4 : null);
     addFooter(widget, lastSuccess, large ? 10 : 8);
     return widget;
 }
@@ -527,10 +530,11 @@ async function main(now = new Date()) {
         lastSuccess = now.toISOString();
         store.write("last-success.txt", lastSuccess);
     }
-    const family = config.runsInWidget ? config.widgetFamily || "medium" : "medium";
+    // App 內手動執行時預覽 large，與主畫面實際使用的尺寸一致。
+    const family = config.runsInWidget ? config.widgetFamily || "medium" : "large";
     const widget = createWidget(result.output, family, args.widgetParameter, lastSuccess, now);
     Script.setWidget(widget);
-    if (!config.runsInWidget) await widget.presentMedium();
+    if (!config.runsInWidget) await widget.presentLarge();
     Script.complete();
     return { ...result, widget };
 }
