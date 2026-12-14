@@ -2,6 +2,8 @@
 // 官方 API：https://scriptable.app/docs/reference/（舊入口：https://docs.scriptable.app/）。
 const COLUMN_SIZE = 5;
 const REFRESH_INTERVAL = 900000;
+// 顯示在 widget 左下角。改版面或行為就遞增：手機上跑的是不是新版，看截圖就分得出來。
+const SCRIPT_VERSION = "v3";
 const QUOTE_DEFS = [
     { symbol: "VALU.L", source: "yahoo", code: "VALU.L" },
     { symbol: "USSC.L", source: "yahoo", code: "USSC.L" },
@@ -460,6 +462,15 @@ function addDivider(grid, count, gap) {
     }
 }
 
+function addFooter(widget, lastSuccess, size) {
+    const footer = widget.addStack();
+    footer.layoutHorizontally();
+    const color = new Color("ffffff", 0.45);
+    addText(footer, SCRIPT_VERSION, size, color, true);
+    footer.addSpacer(null);
+    addText(footer, `更新於 ${successTime(lastSuccess)}`, size, color, true);
+}
+
 function createWidget(output, family, parameter, lastSuccess, now) {
     const widget = new ListWidget();
     widget.setPadding(8, 10, 6, 10);
@@ -476,7 +487,7 @@ function createWidget(output, family, parameter, lastSuccess, now) {
         addText(widget, data.error, 11, new Color("ff6b6b"));
         addText(widget, data.raw, 9, new Color("ff6b6b"), true);
         widget.addSpacer(null);
-        addText(widget, `更新於 ${successTime(lastSuccess)}`, 8, new Color("ffffff", 0.45), true).rightAlignText();
+        addFooter(widget, lastSuccess, 8);
         return widget;
     }
     const columns = selectColumns(data.quotes, family, parameter);
@@ -502,7 +513,7 @@ function createWidget(output, family, parameter, lastSuccess, now) {
         for (const quotes of columns) addQuoteCell(row, quotes[index], large, symbolSize, numberSize);
     }
     widget.addSpacer(large ? 6 : null);
-    addText(widget, `更新於 ${successTime(lastSuccess)}`, large ? 10 : 8, new Color("ffffff", 0.45), true).rightAlignText();
+    addFooter(widget, lastSuccess, large ? 10 : 8);
     return widget;
 }
 
@@ -525,7 +536,7 @@ async function main(now = new Date()) {
 }
 
 module.exports = {
-    QUOTE_DEFS, COLUMN_SIZE, REFRESH_INTERVAL, LIVE_PLACEHOLDER_QUOTES, sourceCodes, buildRequests,
+    QUOTE_DEFS, COLUMN_SIZE, REFRESH_INTERVAL, SCRIPT_VERSION, LIVE_PLACEHOLDER_QUOTES, sourceCodes, buildRequests,
     decimal, formatNum, formatChange, formatPct, buildQuote, loadJSON, isYahooPayloadUsable,
     shouldCacheYahoo, parseYahoo, parseKraken, findTwseEntry, parseTwseStock, findTaifexNearMonth,
     taipeiParts, isTwseDayHours, parseTaifexNight, parseTwseIndex, normalize, cacheKey,
