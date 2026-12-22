@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+`AGENTS.md` 是指向本檔的 symlink：Claude Code 讀 `CLAUDE.md`、Codex 讀 `AGENTS.md`，兩邊拿到同一份內容（Codex 側 2026-12-23 以 `codex debug prompt-input` 確認）。
 
 ## 這個 repo 是什麼
 
@@ -72,7 +72,7 @@ Python 對每筆依序試：主來源即時值 → `fallback` 即時值 → 主�
 
 - fallback 的上游每次 refresh 都會抓（不是失敗才抓），Yahoo 因此每次共 12 個請求（2026-12-23 加回 S&P500、新增黃金；2026-11-19 曾減到 10 個）；2026-10-17 以 12 個請求連跑數次沒有 429。
 - 「上次成功值」以 symbol 比對；TWII 在日盤時段只接受 `TWII` 的舊值、不接受 `TWII 夜`，理由同下方的時段硬閘。
-- 整片都失敗時（沒有任何一筆是即時值）維持舊行為：原樣印出 `final.json`，不覆寫它。
+- 整片都失敗時（沒有任何一筆從即時值或逐筆快取解析成功；上次成功值不算）維持舊行為：原樣印出 `final.json`（沒有就印 `--` 佔位），不覆寫它。
 - 舊值不會標示成過期；上游長期封鎖時畫面會一直停在最後一次的數字。
 - TWSE 個股的 `z` 在最近一個快照沒有成交時是 `-`，最後成交價要改讀 `trade.z`（2026-11-20 開盤後 009816 實測連續數分鐘都是這樣）。少了這步就會落到 Yahoo，而 Yahoo 的台股在開盤初期還停在前一天，畫面會顯示昨收與昨天的漲跌，看起來像沒更新。
 
@@ -86,11 +86,13 @@ Python 對每筆依序試：主來源即時值 → `fallback` 即時值 → 主�
 | curl 預設（不帶 `--user-agent`） | 429 Too Many Requests |
 | 完整 Chrome UA 字串 | 429 — Yahoo 顯然會檢查配套的 `sec-ch-ua` 標頭，缺了就擋 |
 
-把它換成「比較真實」的 UA 會讓 7 筆報價全部變 `--`，而且因為訊號是 429，看起來很像 IP 被限流，會往錯誤方向查。
+把它換成「比較真實」的 UA（例如上表的完整 Chrome UA），Yahoo 會回 429。因為有快取與上次成功值備援，只靠 Yahoo 的報價（備援表的「其餘 Yahoo 標的」）會停在舊值、不標過期，兩者都用不上時才變 `--`；又因為訊號是 429，看起來很像 IP 被限流，會往錯誤方向查。
 
 ### Yahoo fallback 行為（重要，不要拆掉）
 
-`is_yahoo_payload_usable`（bash 與 Python 兩邊都有實作）檢查 payload 是否含可解析的 `regularMarketPrice`。bash 端只有在通過檢查時才 `write_market_cache`，Python 端 `pick_payload` 在 live payload 不可用時 fallback 到 `YAHOO_JSON_CACHE_*`（快取讀取的 export 行排在 fetch 之前，確保拿到的是上一次成功的值）。**不要把這段 fallback 簡化掉** — 沒有它，Yahoo 一抽風 widget 就整片 `--`。
+`is_yahoo_payload_usable`（bash 與 Python 兩邊都有實作）檢查 payload 的 `regularMarketPrice`：bash 端只看欄位名稱在不在，Python 端才確認數值可解析。bash 端只有在通過檢查時才 `write_market_cache`，Python 端 `pick_payload` 在 live payload 不可用時 fallback 到 `YAHOO_JSON_CACHE_*`（快取讀取的 export 行排在 fetch 之前，拿到的是本次 fetch 覆寫前的快取；因為 bash 端的檢查較寬，這份快取不保證能解析）。
+
+**不要把這段 fallback 簡化掉** — 沒有它，Yahoo 一抽風 widget 就整片 `--`。
 
 漲跌是自己算的：價格取 `meta.regularMarketPrice`，昨收取 `meta.chartPreviousClose`，請求固定用 `interval=1d&range=1d`——`chartPreviousClose` 是 range 起點前一筆收盤，range 只有 1 天時它就是昨收；改回 `range=5d` 它會變成 5 天前的收盤。
 
@@ -110,7 +112,11 @@ TWII 現貨 13:30 收盤，夜盤（15:00–隔日 05:00）只有期貨在交易
 
 切換規則是比日期：夜盤的 `CDate` ≥ TWSE 現貨的 `d` 就顯示夜盤，標籤改成 `nightSymbol`（`TWII 夜`）；否則顯示現貨。這套規則成立的前提是 `CDate` 標的是夜盤**接續的那個日盤交易日**——2026-10-03（週六）實測，週五夜盤跨到週六 04:59 收盤，`CDate` 仍是 `20261002`。所以下週一 09:00 現貨日期變成 `20261005`，就會自動切回現貨。
 
-日期規則之上還有一道**時段硬閘**：台北時間週一到週五 09:00–15:30 一律顯示現貨（`is_twse_day_hours`）。理由是日期規則在 `spot_date` 為空時會放行夜盤——TWSE 抓取失敗／逾時，或開盤初期 `d` 還沒更新，盤中就會誤顯示 `TWII 夜`（2026-10-07 盤中回報）。時段閘不要拆掉，也不要改成只靠日期判斷。測試用環境變數 `TAIPEI_NOW`（ISO 8601 含時區）注入時間；`runTwii` 預設釘在週五 21:00，讓日期規則的測試不受執行當下時間影響。
+日期規則之上還有一道**時段硬閘**：台北時間週一到週五 09:00–15:30 一律顯示現貨（`is_twse_day_hours`）。理由是日期規則在 `spot_date` 為空時會放行夜盤——TWSE 抓取失敗／逾時，或開盤初期 `d` 還沒更新，盤中就會誤顯示 `TWII 夜`（2026-10-07 盤中回報）。
+
+**時段閘不要拆掉，也不要改成只靠日期判斷。**
+
+測試用環境變數 `TAIPEI_NOW`（ISO 8601 含時區）注入時間；`runTwii` 預設釘在週五 21:00，讓日期規則的測試不受執行當下時間影響。
 
 - 夜盤漲跌以 `CRefPrice`（期貨日盤收盤價）為基準，**不是**現貨收盤價——期貨與現貨之間有基差（實測約 +200 點），拿現貨當基準會把基差也算成漲幅。
 - 夜盤抓取失敗或近月沒有成交（`CLastPrice` 為空或 0）時退回現貨。
@@ -136,10 +142,12 @@ TWII 現貨 13:30 收盤，夜盤（15:00–隔日 05:00）只有期貨在交易
 
 ## 測試注意事項
 
-[stock-widget/index.test.mjs](stock-widget/index.test.mjs) 是隔離測試 Python normalizer，做法是用 **regex 從 `index.jsx` 把 `PYTHON_NORMALIZER_SCRIPT` 抽出來**：
+[stock-widget/index.test.mjs](stock-widget/index.test.mjs)（隔離測試 Python normalizer）與 [scriptable/src/stock-widget.test.mjs](scriptable/src/stock-widget.test.mjs)（拿它對拍 JS 版）都用同一個 **regex 從 `index.jsx` 把 `PYTHON_NORMALIZER_SCRIPT` 抽出來**：
 
 ```js
 /const PYTHON_NORMALIZER_SCRIPT = `([\s\S]*?)`\.trim\(\);\n\nconst liveScript = `/
 ```
 
-如果重新命名 `PYTHON_NORMALIZER_SCRIPT`、改它的結尾樣式、或在它與 `liveScript` 之間插入新程式碼，這個 regex 會壞掉。測試接著用 `python3 -c <抽出來的腳本>` 搭配手工構造的環境變數，斷言印出的 JSON。注意原始碼是 JS template literal，所以測試裡會把 `\\\\` 還原為 `\\`，寫新測試時請記得這點。
+如果重新命名 `PYTHON_NORMALIZER_SCRIPT`、改它的結尾樣式、或在它與 `liveScript` 之間插入新程式碼，兩份測試都會壞掉。Scriptable 版的測試另用 `/const QUOTE_DEFS = (\[[\s\S]*?\n\]);/` 與 `/const COLUMN_SIZE = (\d+);/` 從 `index.jsx` 抽設定，`QUOTE_DEFS` 結尾的 `];` 要在行首。
+
+測試接著用 `python3 -c <抽出來的腳本>` 搭配手工構造的環境變數，斷言印出的 JSON。注意原始碼是 JS template literal，所以測試裡會把 `\\\\` 還原為 `\\`，寫新測試時請記得這點。
