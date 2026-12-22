@@ -1,17 +1,19 @@
 // 直接貼入 Scriptable。small 的參數 left 顯示左欄，其餘顯示右欄。
 // 官方 API：https://scriptable.app/docs/reference/（舊入口：https://docs.scriptable.app/）。
-const COLUMN_SIZE = 5;
+const COLUMN_SIZE = 6;
 const REFRESH_INTERVAL = 900000;
 // 顯示在 widget 左下角。改版面或行為就遞增：手機上跑的是不是新版，看截圖就分得出來。
-const SCRIPT_VERSION = "v4";
+const SCRIPT_VERSION = "v5";
 const QUOTE_DEFS = [
     { symbol: "VALU.L", source: "yahoo", code: "VALU.L" },
     { symbol: "USSC.L", source: "yahoo", code: "USSC.L" },
     { symbol: "AVDV", source: "yahoo", code: "AVDV" },
     { symbol: "AVES", source: "yahoo", code: "AVES" },
     { symbol: "IB01.L", source: "yahoo", code: "IB01.L" },
+    { symbol: "S&P500", source: "yahoo", code: "^GSPC", priceDigits: 0, changeDigits: 2 },
     { symbol: "TWII", source: "twse_index", code: "tse_t00.tw", nightFutures: "TXF", nightSymbol: "TWII 夜", priceDigits: 0, changeDigits: 2, fallback: { source: "yahoo", code: "^TWII" } },
     { symbol: "009816.TW", source: "twse_stock", code: "009816.tw", fallback: { source: "yahoo", code: "009816.TW" } },
+    { symbol: "XAU/USD", source: "yahoo", code: "GC=F", priceDigits: 1, changeDigits: 1 },
     { symbol: "BTC/USD", source: "yahoo", code: "BTC-USD", priceDigits: 0, changeDigits: 0, fallback: { source: "kraken", code: "XBTUSD" } },
     { symbol: "ETH/USD", source: "yahoo", code: "ETH-USD", priceDigits: 0, changeDigits: 2, fallback: { source: "kraken", code: "ETHUSD" } },
     { symbol: "USD/TWD", source: "yahoo", code: "TWD=X" },

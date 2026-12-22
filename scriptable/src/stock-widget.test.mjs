@@ -79,7 +79,7 @@ test("QUOTE_DEFS 與 COLUMN_SIZE 逐欄照抄，所有衍生來源只取自定�
     const defs = vm.runInNewContext(`(${original.match(/const QUOTE_DEFS = (\[[\s\S]*?\n\]);/)[1]})`);
     assert.deepStrictEqual(core.QUOTE_DEFS, JSON.parse(JSON.stringify(defs)));
     assert.equal(core.COLUMN_SIZE, Number(original.match(/const COLUMN_SIZE = (\d+);/)[1]));
-    assert.equal(core.buildRequests().length, 15);
+    assert.equal(core.buildRequests().length, 17);
 });
 
 test("Python 對拍：Yahoo 即時、缺日 K、digits 與小額三位小數", () => {
@@ -171,7 +171,7 @@ test("Python 對拍：單筆來源失敗沿用 final.json，TWII 夜日盤不接
     for (const now of [DAY_NOW, NIGHT_NOW]) {
         const result = compare([YAHOO_DEF, STOCK_DEF, TWII_DEF], input, now);
         assert.deepStrictEqual(result.data.quotes[1], old);
-        assert.deepStrictEqual(result.data.quotes[2], core.isTwseDayHours(now) ? core.LIVE_PLACEHOLDER_QUOTES[5] : NIGHT_QUOTE);
+        assert.deepStrictEqual(result.data.quotes[2], core.isTwseDayHours(now) ? core.LIVE_PLACEHOLDER_QUOTES.find((quote) => quote.symbol === "TWII") : NIGHT_QUOTE);
     }
 });
 
@@ -393,7 +393,7 @@ test("UI 冒煙：small／medium／large 完整 main、欄位、顏色、時間�
             const result = await runtime.api.main(NIGHT_NOW);
             assert.equal(runtime.state.completed, 1);
             assert.equal(runtime.state.preview, 0);
-            assert.equal(runtime.state.peak, 15, "所有請求必須同時開始");
+            assert.equal(runtime.state.peak, 17, "所有請求必須同時開始");
             assert.equal(runtime.state.widget, result.widget);
             assert.equal(result.widget.refreshAfterDate.getTime(), NIGHT_NOW.getTime() + 900000);
             assert.ok(runtime.files.has("/documents/stock-widget/final.json"));
@@ -405,7 +405,7 @@ test("UI 冒煙：small／medium／large 完整 main、欄位、顏色、時間�
             assert.ok(shown.includes(core.SCRIPT_VERSION), "左下角要顯示版本，才分得出手機上跑的是哪一版");
             assert.equal(shown.includes("VALU.L"), family !== "small" || parameter === "left");
             assert.equal(shown.includes("USD/TWD"), family !== "small" || parameter !== "left");
-            assert.equal(shown.filter((text) => core.QUOTE_DEFS.some((def) => [def.symbol, def.nightSymbol].includes(text))).length, family === "small" ? 5 : 10);
+            assert.equal(shown.filter((text) => core.QUOTE_DEFS.some((def) => [def.symbol, def.nightSymbol].includes(text))).length, family === "small" ? 6 : 12);
             assert.equal(shown.includes("+1.00"), family === "large");
             assert.ok(runtime.texts.every((element) => element.lineLimit === 1 && element.minimumScaleFactor === 0.55));
             assert.ok(runtime.texts.some((element) => element.textColor.hex === "3ddc69"));
@@ -441,7 +441,7 @@ test("UI 冒煙：App 手動執行強制 large 預覽，空 output 顯示佔位"
     assert.ok(runtime.texts.some((element) => element.text === "USD/TWD"));
     const empty = makeRuntime();
     empty.api.createWidget("", "medium", "", "", NIGHT_NOW);
-    assert.equal(empty.texts.filter((element) => element.text === "--").length, 20);
+    assert.equal(empty.texts.filter((element) => element.text === "--").length, 24);
     assert.ok(empty.texts.some((element) => element.text === "更新於 --:--"));
     const broken = makeRuntime();
     broken.api.createWidget("{bad", "medium", "", "", NIGHT_NOW);
@@ -486,7 +486,7 @@ test("Request：HTTP 錯誤安全失敗，6 秒總等待超時後不得晚寫快
     const late = [];
     const runtime = makeRuntime({ manualTimers: true, responder: () => new Promise((resolve) => late.push(resolve)) });
     const pending = runtime.api.main(NIGHT_NOW);
-    assert.equal(runtime.timers.length, 15);
+    assert.equal(runtime.timers.length, 17);
     for (const record of runtime.timers) record.callback();
     const result = await pending;
     assert.equal(result.writeFinal, false);

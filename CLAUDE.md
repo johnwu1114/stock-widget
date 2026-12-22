@@ -46,18 +46,18 @@ ls ~/Library/Caches/uebersicht-stock-widget/
    每筆 fetch 都會在 `~/Library/Caches/uebersicht-stock-widget/` 下讀寫單純的純文字快取（放這裡而非 `/tmp` 是因為 macOS 開機會清 `/tmp`）。
 3. **Python normalizer** — bash 最後呼叫 `python3` 執行內嵌的 `PYTHON_NORMALIZER_SCRIPT`，所有 payload 都用環境變數傳入（`YAHOO_JSON_*`、`YAHOO_JSON_CACHE_*`、`TWSE_STOCKS`、`TAIFEX_NIGHT_*` 等）。Python 解析各來源、用 `Decimal` + `ROUND_HALF_UP` 做格式化，最後輸出一個 `{symbol, price, change, changePct, direction}` 的 JSON array。
 
-`render({output})` 解析該 JSON，排版成固定的兩欄 grid（`COLUMN_SIZE = 5`）。若 `output` 為空（第一次 refresh、bash 還沒跑完）就用 `LIVE_PLACEHOLDER_QUOTES` 顯示 `--`。
+`render({output})` 解析該 JSON，排版成固定的兩欄 grid（`COLUMN_SIZE = 6`）。若 `output` 為空（第一次 refresh、bash 還沒跑完）就用 `LIVE_PLACEHOLDER_QUOTES` 顯示 `--`。
 
 ### 新增/修改報價
 
-只改 `QUOTE_DEFS`。各 source 的 export 清單與 Python 環境變數佈局都是從這裡衍生的。Scriptable 版有一份照抄的 `QUOTE_DEFS`／`COLUMN_SIZE`，兩邊要一起改，否則 `scriptable/src/stock-widget.test.mjs` 會失敗。每筆設定包含：
+只改 `QUOTE_DEFS`。各 source 的 export 清單與 Python 環境變數佈局都是從這裡衍生的。Scriptable 版有一份照抄的 `QUOTE_DEFS`／`COLUMN_SIZE`，兩邊要一起改，否則 `scriptable/src/stock-widget.test.mjs` 會失敗。該測試也寫死了請求數（17）、顯示筆數（12）與 `--` 佔位數，增減報價時一併更新；改 Scriptable 版要遞增 `SCRIPT_VERSION`。每筆設定包含：
 - `source`：`yahoo` | `twse_stock` | `twse_index`（`kraken` 只能放在 `fallback`）
 - `code`：對應來源的代碼（例如 `VWRA.L`、`^GSPC`、`tse_t00.tw`、`BTC-USD`、`TWD=X`）。Yahoo 的 code 會經 `encodeURIComponent` 進 URL，所以 `^GSPC` 這種可以直接寫。
 - 可選的 `priceDigits` / `changeDigits` / `pctDigits`（預設 2）
 - 可選的 `nightFutures` / `nightSymbol`（只有 `twse_index` 吃）：見下方「TWII 夜盤切換」
 - 可選的 `fallback: { source, code }`：主來源解析失敗時改用的第二來源（`source` 可為 `yahoo` 或 `kraken`），見下方「每筆報價的備援順序」
 
-Grid 分兩欄：前 `COLUMN_SIZE` 筆放左欄、其餘放右欄。目前 10 筆、左右各 5：左欄是海外 ETF、右欄是 TWII／台股／加密幣／匯率。增減報價時一併調整 `COLUMN_SIZE`，讓這個分組不被擠歪。
+Grid 分兩欄：前 `COLUMN_SIZE` 筆放左欄、其餘放右欄。目前 12 筆、左右各 6：左欄是海外 ETF＋S&P500、右欄是 TWII／台股／黃金／加密幣／匯率。增減報價時一併調整 `COLUMN_SIZE`，讓這個分組不被擠歪。
 
 ### 每筆報價的備援順序
 
@@ -70,7 +70,7 @@ Python 對每筆依序試：主來源即時值 → `fallback` 即時值 → 主�
 | BTC/USD、ETH/USD | Yahoo（含逐筆快取） | Kraken |
 | 其餘 Yahoo 標的 | Yahoo（含逐筆快取） | 無，只有上次成功值 |
 
-- fallback 的上游每次 refresh 都會抓（不是失敗才抓），Yahoo 因此每次共 10 個請求（2026-11-19 移除 AGGU.L、S&P500 前是 12 個）；2026-10-17 以 12 個請求連跑數次沒有 429。
+- fallback 的上游每次 refresh 都會抓（不是失敗才抓），Yahoo 因此每次共 12 個請求（2026-12-23 加回 S&P500、新增黃金；2026-11-19 曾減到 10 個）；2026-10-17 以 12 個請求連跑數次沒有 429。
 - 「上次成功值」以 symbol 比對；TWII 在日盤時段只接受 `TWII` 的舊值、不接受 `TWII 夜`，理由同下方的時段硬閘。
 - 整片都失敗時（沒有任何一筆是即時值）維持舊行為：原樣印出 `final.json`，不覆寫它。
 - 舊值不會標示成過期；上游長期封鎖時畫面會一直停在最後一次的數字。
@@ -100,6 +100,8 @@ Python 對每筆依序試：主來源即時值 → `fallback` 即時值 → 主�
 
 BTC/ETH/USD-TWD 原本走 Coinbase。2026-10-17 實測 `api.coinbase.com` 被台灣 ISP 的 DNS RPZ 導到 `rpz10-landing`（自簽憑證，curl exit 60），三筆全變 `--`，所以改用 Yahoo 的 `BTC-USD`／`ETH-USD`／`TWD=X`，順便吃到 Yahoo 的快取 fallback。
 
+黃金用 Yahoo 的 COMEX 近月期貨 `GC=F`：現貨 `XAUUSD=X` 2026-12-23 實測回 404（`No data found, symbol may be delisted`）。標籤寫 `XAU/USD`，但數字是期貨價，與現貨有小幅價差。
+
 加密幣 24 小時交易，Yahoo 以 UTC 日切：`range=1d` 的 `chartPreviousClose` 是當天 UTC 00:00 的開盤價（實測與 Kraken ticker 的 `o` 差 <0.01%），漲跌因此是「UTC 今日」的漲跌。Yahoo 自帶的 `regularMarketChangePercent` 對加密幣與此不一致，不要拿它來對帳。
 
 ### TWII 夜盤切換
@@ -121,7 +123,7 @@ TWII 現貨 13:30 收盤，夜盤（15:00–隔日 05:00）只有期貨在交易
 - 數字格式化用字串＋`BigInt` 模擬 Python `Decimal`（中間運算 28 位、ROUND_HALF_EVEN，最後 quantize 用 ROUND_HALF_UP）。不要改成 `toFixed`：`(1.005).toFixed(2)` 是 `1.00`，Python 是 `1.01`。
 - 快取放在 `FileManager.local().documentsDirectory()/stock-widget/`。不放 `cacheDirectory()`，因為 iOS 會清掉它。
 - 跟 Übersicht 版刻意不同的地方：
-  - 15 個請求並行送出。
+  - 17 個請求並行送出。
   - 底部顯示「更新於 HH:mm」：iOS 決定什麼時候刷新，不保證 15 分鐘一次。
   - medium 不顯示漲跌值。
   - 在 Scriptable App 內手動執行時預覽 large，與主畫面實際使用的尺寸相同。
@@ -130,6 +132,7 @@ TWII 現貨 13:30 收盤，夜盤（15:00–隔日 05:00）只有期貨在交易
 - widget 左下角顯示 `SCRIPT_VERSION`，改版面或行為時要遞增。手機上的程式要使用者自己貼進 Scriptable，從截圖看不出貼的是不是新版。2026-12-14 使用者回報「還是跑版」，量了截圖的分隔線，位置與舊版逐像素相同，才知道手機上跑的仍是舊版。
 - 測試會從 `index.jsx` 抽出 Python normalizer，用同一組輸入對拍 JS 版，並逐欄比對 `QUOTE_DEFS`。只要改了 Python 的正規化規則，JS 版也要跟著改。
 - 2026-12-12 在 Mac 用 Node 模擬 `Request`，與 Übersicht command 同時抓真實上游，10 筆輸出完全一致。iPhone 實機的版面與電信 IP 會不會被 Yahoo 429，當時還沒驗證。
+- 2026-12-23 增為 12 筆（每欄 6 列）後，medium／small 依 macOS 字型度量估算約需 168pt，超過約 155pt 的高度；large 不受影響。iOS 會不會靠 `minimumScaleFactor` 自動縮字、還是直接裁掉最後一列，尚未實機驗證。
 
 ## 測試注意事項
 
