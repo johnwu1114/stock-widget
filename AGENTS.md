@@ -134,19 +134,24 @@ TWII 現貨 13:30 收盤，夜盤（15:00–隔日 05:00）只有期貨在交易
   - Yahoo 代碼取主來源；主來源不是 Yahoo 就取 fallback（TWII 用 `^TWII`、009816 用 `009816.TW`）。
   - live 可用就用 live（點數不足也不混用快取），否則用快取。
   - `timestamp` 與 `close` 成對取，任一不是有限數字就整對略過。
-  - 視窗起點 `start` 是最後一根 K 的 UTC 日期 00:00（＝台北 08:00），長 24 小時，只留 `start` 之後的點。2026-12-23 用本機快取實查：LSE、美股、台股、加密幣、匯率的整個交易時段都落在同一個視窗；只有 GC=F 的 `range=1d` 從前一天台北 13:00 開始，只留 08:00 之後的部分。
-  - 最後補上 `regularMarketPrice`，讓線的終點等於畫面上的價格。它的時間用 `regularMarketTime`（沒有就用最後一根 K），夾在「最後一根 K」與「視窗終點」之間；`regularMarketTime` 可能晚於收盤（IB01.L 最後 K 是 00:30，rmt 是 02:59）。
-  - 開盤價 `open`：Yahoo 的 `meta` 沒有開盤價欄位，改取 `indicators.quote[0].open` 第一個與 `timestamp` 都是有限數字的值（0 也算）。不套用視窗過濾，取的是 `range=1d` 這一段的開盤，與 `chartPreviousClose` 同一個交易段。所以 GC=F 在視窗只留 08:00 之後時，開盤仍是前一天台北 13:00 那根。
-  - 輸出 `{start, times, points, open}`。
-- 唯一的橫線是開盤價：白色、不透明度 0.6、線寬 1、3 on／2 off 虛線，橫跨整格。2026-12-23 的演變：
-  - 原本只有昨收（`chartPreviousClose`）虛線。
-  - 使用者要求加開盤線，加成第二條。
-  - 使用者回饋「虛線太不明顯」「為什麼有這麼多條」，因為開盤與昨收通常很接近，兩條線擠在一起、12 格共 24 條。最後選擇拿掉昨收線、只留開盤線並加亮。
-  - 圖上不再標昨收，畫面的漲跌數字與填色仍以昨收為準。
-- x 軸依時間：`(t - start) / 86400 × 寬`。2026-12-23 使用者指定起點用台北 08:00，所以各市場的線落在自己的交易時段：台股約在左邊 1/24～5.5/24，LSE 在中段，美股在右側，加密幣與匯率從最左邊隨時間往右長。填色區只到首尾點正下方。
-- y 軸最高只用到格高的 70%（上緣 `height × 0.3`、下緣 `height - 2`；2026-12-23 使用者先指定 80%，同日改成 70%），依序列與開盤價的最小、最大值縮放。價格平穩的標的會把小波動放大：2026-12-23 IB01.L 有一根 5 分鐘 K 收在 122.90（其餘 123.06–123.12），畫成整個可用高度的尖刺。這是 Yahoo 的原始資料，不要過濾。
+  - 交易時段取 `meta.tradingPeriods`（list of list，內層是 `{start, end}`），所有有效項目合成 `min(start)` 到 `max(end)` 一段。
+    - 它標的是這份資料所屬的時段。`meta.currentTradingPeriod` 是當下或下一個時段，美股、LSE 開盤前兩者不同（資料仍是前一個時段），不能拿來用。
+    - 2026-12-23 本機快取實查（台北時間）：台股 09:00–13:30、LSE 16:00–00:30、美股 22:30–05:00、GC=F 13:00–隔日 12:59、加密幣與匯率 08:00–隔日 07:59。
+    - 沒有時段，或最後一根 K 不在時段內，就退回「最後一根 K 的 UTC 日期 00:00 起 24 小時」。
+  - 只留時段內的點。
+  - 最後補上 `regularMarketPrice`，讓線的終點等於畫面上的價格。它的時間用 `regularMarketTime`（沒有就用最後一根 K），夾在「最後一根 K」與「時段終點」之間；`regularMarketTime` 可能晚於收盤（IB01.L 最後 K 是 00:30，rmt 是 02:59）。
+  - 輸出 `{start, end, times, points, baseline}`，`baseline` 是 `chartPreviousClose`。
+- x 軸：`(t - start) / (end - start) × 寬`，每格用自己的交易時段。
+  - 收盤後、開盤前都填滿整格（開盤前顯示前一個完整時段）。盤中從左往右長，右邊留白代表時段還剩多少。Yahoo 網頁的小走勢圖實測也是這樣（2026-12-23）。
+  - 填色區只到首尾點正下方。
+  - 2026-12-23 的演變：v6、v7 依點的順序撐滿整格。v8 改成統一的「台北 08:00 起 24 小時」，結果台股收盤後右邊大片空白、美股開盤前左邊大片空白，使用者覺得怪。v12 改成各自的交易時段。
+- 唯一的橫線是昨收（`chartPreviousClose`），白色、不透明度 0.6、線寬 1、3 on／2 off 虛線，橫跨整格。它與漲跌數字、紅綠填色同一個基準；查到的看盤介面（Apple 股市、Google Finance、Yahoo、Robinhood）畫的也都是昨收。2026-12-23 的演變：
+  - 原本是方向色、不透明度 0.2 的昨收虛線。
+  - 使用者要求加開盤價線。開盤與昨收通常很接近，兩條線擠在一起又太淡，於是改成只留開盤線並加亮（v10）。
+  - 使用者問業界作法後，改回昨收，沿用加亮後的樣式（v12）。
+- y 軸最高只用到格高的 70%（上緣 `height × 0.3`、下緣 `height - 2`；2026-12-23 使用者先指定 80%，同日改成 70%），依序列與昨收的最小、最大值縮放。價格平穩的標的會把小波動放大：2026-12-23 IB01.L 有一根 5 分鐘 K 收在 122.90（其餘 123.06–123.12），畫成整個可用高度的尖刺。這是 Yahoo 的原始資料，不要過濾。
 - TWII 夜盤不畫：夜盤漲跌的基準是期貨，Yahoo `^TWII` 的走勢卻是現貨。
-- 加密幣與匯率的資料從 UTC 00:00 開始，與漲跌同基準。2026-12-23 使用者決定維持，不改成滾動 24 小時（那要每次多抓兩天的資料）。
+- 加密幣與匯率在 Yahoo 的時段是 UTC 00:00 起 24 小時，與漲跌同基準。2026-12-23 使用者決定維持，不改成滾動 24 小時：那要每次多抓兩天的資料。Yahoo 網頁版的加密幣圖是滾動 24 小時，TradingView 則是 UTC 日切。
 - 點擊開報價頁（`quoteUrl`）：TWSE 為主來源的開 `tw.stock.yahoo.com/quote/<代碼>`，其餘開 `finance.yahoo.com/quote/<代碼>/`（不帶結尾斜線會 301）。
   - 桌面版用 `uebersicht` 模組的 `run` 執行 `open '<url>'`。需要 Übersicht 偏好設定的「Enable interaction」，預設是開的（說明文字是「不想讓 widget 可點時才關掉」）。
 - 環境變數因此變大：2026-12-23 上午 12 份 5m 快取合計約 91KB，live 與快取各 export 一份給 `python3`，約 180KB。UTC 日末加密幣與匯率點數最多（約 288 點），估計不超過 400KB；macOS 的 `ARG_MAX` 是 1MB。增加 Yahoo 標的或拉長 range 前先估算。
@@ -194,7 +199,7 @@ TWII 現貨 13:30 收盤，夜盤（15:00–隔日 05:00）只有期貨在交易
 ```
 
 - `PYTHON_CHART_SCRIPT` 必須定義在 `PYTHON_NORMALIZER_SCRIPT` 之前，否則會插進 normalizer 與 `liveScript` 之間，弄壞上面那個 regex。
-- 第二個 regex 抽出 `quoteUrl`、`shellQuote`、`splitOutput`、`chartGeometry`、`OPEN_LINE_STYLE`，放進 `vm` 執行。這段要留在 `export const command` 與 `renderChart` 之間，前後各一個空行，而且不能含 JSX（Node 不能直接 import `index.jsx`）。
-- `renderChart` 是 JSX、測試跑不了，所以開盤線的樣式抽成 `OPEN_LINE_STYLE`，測試再對 `renderChart` 原始碼做文字比對：只能有一條 `<line x1="0" x2="150" y1={openY} y2={openY} {...OPEN_LINE_STYLE} />`，順序是 polygon、line、polyline。改這行的寫法，測試就會失敗。
+- 第二個 regex 抽出 `quoteUrl`、`shellQuote`、`splitOutput`、`chartGeometry`、`BASELINE_STYLE`，放進 `vm` 執行。這段要留在 `export const command` 與 `renderChart` 之間，前後各一個空行，而且不能含 JSX（Node 不能直接 import `index.jsx`）。
+- `renderChart` 是 JSX、測試跑不了，所以昨收線的樣式抽成 `BASELINE_STYLE`，測試再對 `renderChart` 原始碼做文字比對：只能有一條 `<line x1="0" x2="150" y1={baselineY} y2={baselineY} {...BASELINE_STYLE} />`，順序是 polygon、line、polyline。改這行的寫法，測試就會失敗。
 
 測試接著用 `python3 -c <抽出來的腳本>` 搭配手工構造的環境變數，斷言印出的 JSON。注意原始碼是 JS template literal，所以測試裡會把 `\\\\` 還原為 `\\`，寫新測試時請記得這點。

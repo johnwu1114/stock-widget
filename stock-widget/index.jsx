@@ -71,14 +71,24 @@ def chart_number(value):
         return None
     return number if math.isfinite(number) else None
 
-# 開盤價取第一根時間與開盤價都有效的 K 棒，不套用視窗：取的是 range=1d 這一段的開盤。
-def chart_open(timestamps, opens):
-    if not isinstance(opens, list):
-        return None
-    for t, v in zip(map(chart_number, timestamps), map(chart_number, opens)):
-        if t is not None and v is not None:
-            return v
-    return None
+# 開盤前 currentTradingPeriod 可能已指向下一場，須以這批 K 棒所屬的時段為準。
+def chart_window(periods, last_bar):
+    start, end = math.inf, -math.inf
+    if isinstance(periods, list):
+        for group in periods:
+            for period in group if isinstance(group, list) else [group]:
+                if not isinstance(period, dict):
+                    continue
+                begin = chart_number(period.get("start"))
+                finish = chart_number(period.get("end"))
+                if begin is None or finish is None or finish <= begin:
+                    continue
+                start = min(start, begin)
+                end = max(end, finish)
+    if start <= last_bar <= end:
+        return start, end
+    midnight = math.floor(last_bar / 86400) * 86400
+    return midnight, midnight + 86400
 
 def chart_series(index):
     for key in (f"YAHOO_JSON_{index}", f"YAHOO_JSON_CACHE_{index}"):
@@ -94,8 +104,7 @@ def chart_series(index):
         # 最新價可用就選定這份資料，點數不足也不混用快取。
         try:
             timestamps = result["timestamp"]
-            quote = result["indicators"]["quote"][0]
-            closes = quote["close"]
+            closes = result["indicators"]["quote"][0]["close"]
         except (KeyError, IndexError, TypeError):
             return None
         if not isinstance(timestamps, list) or not isinstance(closes, list):
@@ -105,21 +114,21 @@ def chart_series(index):
         if not bars:
             return None
 
-        # 以最後一根有效 K 棒的 UTC 日期為準，UTC 00:00 即台北 08:00。
         last_bar = bars[-1][0]
-        start = math.floor(last_bar / 86400) * 86400
+        start, end = chart_window(meta.get("tradingPeriods"), last_bar)
         times, points = [], []
         for t, v in bars:
-            if t >= start:
+            if start <= t <= end:
                 times.append(t)
                 points.append(v)
         market_time = chart_number(meta.get("regularMarketTime"))
         t = market_time if market_time is not None else last_bar
-        times.append(min(start + 86400, max(last_bar, t)))
+        times.append(min(end, max(last_bar, t)))
         points.append(price)
         if len(points) < 2:
             return None
-        return {"start": start, "times": times, "points": points, "open": chart_open(timestamps, quote.get("open"))}
+        return {"start": start, "end": end, "times": times, "points": points,
+                "baseline": chart_number(meta.get("chartPreviousClose"))}
 
 try:
     defs = json.loads(os.environ["QUOTE_DEFS_JSON"])
@@ -665,11 +674,12 @@ function splitOutput(output) {
 
 function chartGeometry(series) {
     if (!series || !Array.isArray(series.points)) return null;
-    const { start, times, points, open } = series;
+    const { start, end, times, points, baseline } = series;
     if (points.length < 2 || !points.every(Number.isFinite)) return null;
-    if (!Number.isFinite(start) || !Array.isArray(times) || times.length !== points.length || !times.every(Number.isFinite)) return null;
-    const hasOpen = Number.isFinite(open);
-    const range = hasOpen ? [...points, open] : points;
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return null;
+    if (!Array.isArray(times) || times.length !== points.length || !times.every(Number.isFinite)) return null;
+    const hasBaseline = Number.isFinite(baseline);
+    const range = hasBaseline ? [...points, baseline] : points;
     let low = Math.min(...range);
     let high = Math.max(...range);
     if (low === high) {
@@ -680,15 +690,15 @@ function chartGeometry(series) {
     const height = 42;
     const top = height * 0.3;
     const bottom = height - 2;
-    const x = (time) => (time - start) / 86400 * width;
+    const x = (time) => (time - start) / (end - start) * width;
     const y = (value) => top + (high - value) / (high - low) * (bottom - top);
     const line = points.map((value, index) => `${x(times[index])},${y(value)}`).join(" ");
     const area = `${line} ${x(times[times.length - 1])},${height} ${x(times[0])},${height}`;
-    return { line, area, openY: hasOpen ? y(open) : null };
+    return { line, area, baselineY: hasBaseline ? y(baseline) : null };
 }
 
-// 背景只有開盤線，不畫昨收（原因見 AGENTS.md〈點擊開頁與背景折線〉）。放在純函式區，測試才抽得到樣式。
-const OPEN_LINE_STYLE = {
+// 樣式放在純函式區，讓 Node 測試不必解析 JSX。
+const BASELINE_STYLE = {
     stroke: "#ffffff",
     strokeOpacity: "0.6",
     strokeWidth: "1",
@@ -699,11 +709,11 @@ const OPEN_LINE_STYLE = {
 const renderChart = (series, direction) => {
     const geometry = chartGeometry(series);
     if (!geometry) return null;
-    const { line, area, openY } = geometry;
+    const { line, area, baselineY } = geometry;
     return (
         <svg className={`quote-chart ${direction}`} viewBox="0 0 150 42" preserveAspectRatio="none" aria-hidden="true">
             <polygon points={area} fill="currentColor" fillOpacity="0.12" />
-            {openY !== null && <line x1="0" x2="150" y1={openY} y2={openY} {...OPEN_LINE_STYLE} />}
+            {baselineY !== null && <line x1="0" x2="150" y1={baselineY} y2={baselineY} {...BASELINE_STYLE} />}
             <polyline points={line} fill="none" stroke="currentColor" strokeOpacity="0.5"
                 strokeWidth="1.2" vectorEffect="non-scaling-stroke" />
         </svg>

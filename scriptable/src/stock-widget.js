@@ -3,7 +3,7 @@
 const COLUMN_SIZE = 6;
 const REFRESH_INTERVAL = 900000;
 // 顯示在 widget 左下角。改版面或行為就遞增：手機上跑的是不是新版，看截圖就分得出來。
-const SCRIPT_VERSION = "v11";
+const SCRIPT_VERSION = "v12";
 const QUOTE_DEFS = [
     { symbol: "VALU.L", source: "yahoo", code: "VALU.L" },
     { symbol: "USSC.L", source: "yahoo", code: "USSC.L" },
@@ -230,14 +230,22 @@ function chartNumber(value) {
     return Number.isFinite(value) ? value : null;
 }
 
-// 開盤價取第一根時間與開盤價都有效的 K 棒，不套用視窗：取的是 range=1d 這一段的開盤。
-function chartOpen(timestamps, opens) {
-    if (!Array.isArray(opens)) return null;
-    for (let i = 0; i < Math.min(timestamps.length, opens.length); i++) {
-        const open = chartNumber(opens[i]);
-        if (chartNumber(timestamps[i]) !== null && open !== null) return open;
+// 開盤前 currentTradingPeriod 可能已指向下一場，須以這批 K 棒所屬的時段為準。
+function chartWindow(periods, lastBar) {
+    let start = Infinity;
+    let end = -Infinity;
+    if (Array.isArray(periods)) {
+        for (const period of periods.flat()) {
+            const from = chartNumber(period?.start);
+            const to = chartNumber(period?.end);
+            if (from === null || to === null || to <= from) continue;
+            start = Math.min(start, from);
+            end = Math.max(end, to);
+        }
     }
-    return null;
+    if (start <= lastBar && lastBar <= end) return { start, end };
+    const midnight = Math.floor(lastBar / 86400) * 86400;
+    return { start: midnight, end: midnight + 86400 };
 }
 
 function chartSeries(def, input) {
@@ -246,8 +254,7 @@ function chartSeries(def, input) {
     const payload = [input.yahoo?.[code], input.yahooCache?.[code]].find(isYahooPayloadUsable);
     if (!payload) return null;
     const { meta, timestamp, indicators } = yahooResult(payload);
-    const quote = indicators?.quote?.[0];
-    const closes = quote?.close;
+    const closes = indicators?.quote?.[0]?.close;
     if (!Array.isArray(timestamp) || !Array.isArray(closes)) return null;
     const bars = [];
     for (let i = 0; i < Math.min(timestamp.length, closes.length); i++) {
@@ -257,20 +264,19 @@ function chartSeries(def, input) {
     }
     if (!bars.length) return null;
 
-    // 以最後一根有效 K 棒的 UTC 日期為準，UTC 00:00 即台北 08:00。
     const lastBar = bars[bars.length - 1].time;
-    const start = Math.floor(lastBar / 86400) * 86400;
-    const visible = bars.filter((bar) => bar.time >= start);
+    const { start, end } = chartWindow(meta.tradingPeriods, lastBar);
+    const visible = bars.filter((bar) => start <= bar.time && bar.time <= end);
     const times = visible.map((bar) => bar.time);
     const points = visible.map((bar) => bar.close);
     const price = chartNumber(meta.regularMarketPrice);
     if (price !== null) {
         const time = chartNumber(meta.regularMarketTime) ?? lastBar;
-        times.push(Math.min(start + 86400, Math.max(lastBar, time)));
+        times.push(Math.min(end, Math.max(lastBar, time)));
         points.push(price);
     }
     if (points.length < 2) return null;
-    return { start, times, points, open: chartOpen(timestamp, quote.open) };
+    return { start, end, times, points, baseline: chartNumber(meta.chartPreviousClose) };
 }
 
 function parseKraken(def, payload) {
@@ -499,9 +505,9 @@ function drawChart(series, color, width, height) {
     context.opaque = false;
     context.respectScreenScale = true;
 
-    const { start, times, points, open } = series;
-    const hasOpen = Number.isFinite(open);
-    const range = hasOpen ? [...points, open] : points;
+    const { start, end, times, points, baseline } = series;
+    const hasBaseline = Number.isFinite(baseline);
+    const range = hasBaseline ? [...points, baseline] : points;
     let low = Math.min(...range);
     let high = Math.max(...range);
     if (low === high) {
@@ -510,7 +516,7 @@ function drawChart(series, color, width, height) {
     }
     const top = height * 0.3;
     const bottom = height - 2;
-    const x = (time) => (time - start) / 86400 * width;
+    const x = (time) => (time - start) / (end - start) * width;
     const y = (value) => top + (high - value) / (high - low) * (bottom - top);
     const line = new Path();
     const area = new Path();
@@ -531,17 +537,16 @@ function drawChart(series, color, width, height) {
     context.addPath(area);
     context.fillPath();
 
-    if (hasOpen) {
-        // 背景只有開盤線，不畫昨收（原因見 AGENTS.md〈點擊開頁與背景折線〉）。
-        const openLine = new Path();
-        const level = y(open);
+    if (hasBaseline) {
+        const baselineLine = new Path();
+        const level = y(baseline);
         for (let x = 0; x < width; x += 5) {
-            openLine.move(new Point(x, level));
-            openLine.addLine(new Point(Math.min(x + 3, width), level));
+            baselineLine.move(new Point(x, level));
+            baselineLine.addLine(new Point(Math.min(x + 3, width), level));
         }
         context.setStrokeColor(new Color("ffffff", 0.6));
         context.setLineWidth(1);
-        context.addPath(openLine);
+        context.addPath(baselineLine);
         context.strokePath();
     }
     context.setStrokeColor(new Color(color.hex, 0.5));
