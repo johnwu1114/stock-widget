@@ -43,8 +43,10 @@
 ## Scriptable 版（iPhone）
 
 1. 在 iPhone 安裝 [Scriptable](https://scriptable.app/)。
-2. 新增一支 script，把 [scriptable/src/stock-widget.js](scriptable/src/stock-widget.js) 整份貼上。
+2. 新增一支 script，把 [scriptable/src/loader.js](scriptable/src/loader.js) 整份貼上。只需要貼這一次。
 3. 在主畫面加一個 Scriptable widget，選這支 script。
+
+載入器每次執行都會從 GitHub 下載最新版的 [scriptable/src/stock-widget.js](scriptable/src/stock-widget.js) 來跑，所以程式推上 GitHub 之後，手機不用再手動更新。實際生效的時間是 iPhone 下一次刷新這個 widget 的時候：iOS 決定什麼時候刷新，GitHub 也有約 5 分鐘的快取。下載失敗時，會用上次下載成功的版本。
 
 不同尺寸的顯示方式：
 
@@ -56,7 +58,9 @@
 
 - 背景走勢與點擊開頁跟桌面版相同，但只有 medium、large 能點：small 只能設一個點擊目標，不支援逐檔開頁。
 - 左下角是版本號，底部是「更新於 HH:mm」（iOS 決定什麼時候刷新，不保證 15 分鐘一次）。
-- **更新程式要重新整份貼上**，貼完看左下角版本號有沒有變，確認手機跑的是新版。
+- 左下角的版本號就是手機目前跑的版本，看它就知道自動更新有沒有生效。
+- 之前直接貼 `stock-widget.js` 的那支 script，把內容換成 `loader.js` 就好，widget 設定不用改。直接貼 `stock-widget.js` 也能用，只是不會自動更新。
+- 手機會直接執行 GitHub 上這個 repo 的程式碼。repo 被別人改掉，手機也會跟著跑那份程式碼。
 - 12 筆報價在 medium、small 可能放不下最後一列，尚未在實機確認。
 
 ## 改報價
@@ -70,6 +74,7 @@
 ```bash
 node --test stock-widget/index.test.mjs
 node --test scriptable/src/stock-widget.test.mjs
+node --test scriptable/src/loader.test.mjs
 ```
 
 ## 更多

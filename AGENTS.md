@@ -24,6 +24,9 @@ node --test --test-name-pattern="yahoo parser falls back" stock-widget/index.tes
 # 跑 Scriptable 版的測試（含與 Python normalizer 的對拍）
 node --test scriptable/src/stock-widget.test.mjs
 
+# 跑 Scriptable 自動更新載入器的測試
+node --test scriptable/src/loader.test.mjs
+
 # 檢視 widget 寫入的快取
 ls ~/Library/Caches/uebersicht-stock-widget/
 
@@ -158,7 +161,7 @@ TWII 現貨 13:30 收盤，夜盤（15:00–隔日 05:00）只有期貨在交易
 
 ## Scriptable 版（iPhone）
 
-[scriptable/src/stock-widget.js](scriptable/src/stock-widget.js) 是同一條 pipeline 的單檔 JS 版本，整份貼進 iPhone 的 Scriptable 就能用。iOS 上沒有 bash／python，所以抓取、正規化、排版全部改用 JS 重寫，行為以 Übersicht 版為準：
+[scriptable/src/stock-widget.js](scriptable/src/stock-widget.js) 是同一條 pipeline 的單檔 JS 版本。手機上貼的是載入器，由它下載這個檔來跑，見下方〈自動更新載入器〉。iOS 上沒有 bash／python，所以抓取、正規化、排版全部改用 JS 重寫，行為以 Übersicht 版為準：
 
 - 純邏輯核心（`buildRequests`、各來源 parser、`normalize`）不碰 Scriptable 全域物件，Node 可直接 `require`。檔尾只有在 `typeof ListWidget !== "undefined"` 時才跑 `main`。
 - 數字格式化用字串＋`BigInt` 模擬 Python `Decimal`（中間運算 28 位、ROUND_HALF_EVEN，最後 quantize 用 ROUND_HALF_UP）。不要改成 `toFixed`：`(1.005).toFixed(2)` 是 `1.00`，Python 是 `1.01`。
@@ -176,10 +179,30 @@ TWII 現貨 13:30 收盤，夜盤（15:00–隔日 05:00）只有期貨在交易
   - 價格對齊代號的作法：三角形放進固定寬度的框（`arrowBoxWidth`，字級 × 0.8 無條件進位），第二行開頭留「框寬＋列內間距 3pt」。SF Pro semibold 的 ▲／▼ 寬約 0.775em（macOS 實測 12pt 為 9.3pt）。這個框是唯一允許寫死寬度的 stack，測試有排除它。
   - 背景圖固定畫成 150×42pt（large）或 150×22pt（medium、small），實際格寬依機型約 123–160pt。v6 實機截圖（2026-12-23）背景圖填滿整格、沒有明顯裁切；點擊後由哪個 App 開頁還沒確認。繪圖丟例外時只略過該格背景，不能讓整片掉進 `main` 的 catch。
 - 版面不要寫死欄寬：每一格都放彈性 spacer，iOS 才會依 widget 寬度平分各欄。2026-12-13 在 iPhone 上實測，欄寬寫死 130pt 時，large 右側空一塊、下半部也空著。large 的列距也用彈性 spacer 撐滿高度，最後一列後面也要放一個，否則底部時間會貼著最後一列。medium 只有約 155pt 高，維持固定列距。左右 padding 16pt，與 iOS 內建 widget 相同；只留 10pt 時文字會貼到圓角。
-- widget 左下角顯示 `SCRIPT_VERSION`，改版面或行為時要遞增。手機上的程式要使用者自己貼進 Scriptable，從截圖看不出貼的是不是新版。2026-12-14 使用者回報「還是跑版」，量了截圖的分隔線，位置與舊版逐像素相同，才知道手機上跑的仍是舊版。
+- widget 左下角顯示 `SCRIPT_VERSION`，改版面或行為時要遞增，從截圖才看得出手機跑的是哪一版。2026-12-14 使用者回報「還是跑版」，量了截圖的分隔線，位置與舊版逐像素相同，才知道手機上跑的仍是舊版（當時還要手動貼）。
 - 測試會從 `index.jsx` 抽出 Python normalizer，用同一組輸入對拍 JS 版，並逐欄比對 `QUOTE_DEFS`。只要改了 Python 的正規化規則，JS 版也要跟著改。
 - 2026-12-12 在 Mac 用 Node 模擬 `Request`，與 Übersicht command 同時抓真實上游，10 筆輸出完全一致。iPhone 實機的版面與電信 IP 會不會被 Yahoo 429，當時還沒驗證。
 - 2026-12-23 增為 12 筆（每欄 6 列）後，medium／small 依 macOS 字型度量估算約需 168pt，超過約 155pt 的高度；large 不受影響。iOS 會不會靠 `minimumScaleFactor` 自動縮字、還是直接裁掉最後一列，尚未實機驗證。
+
+### 自動更新載入器
+
+2026-12-23 起，手機上貼的是 [scriptable/src/loader.js](scriptable/src/loader.js)，只要貼一次。原本每次改版都要使用者自己整份貼上；同日使用者問「手機版都沒改？」，原因是手機還在跑舊版。
+
+- 每次執行從 `https://raw.githubusercontent.com/johnwu1114/stock-widget/master/scriptable/src/stock-widget.js` 下載，用 `new Function` 執行。改了 `stock-widget.js` 要 push 到 GitHub `master`，手機才拿得到。raw 回 `cache-control: max-age=300`，實際生效還要等 iOS 下一次刷新。
+- 下載失敗、逾時、非 200、被重新導向、內容不完整或編譯失敗時，跑上次存在 `documentsDirectory()/stock-widget/stock-widget-source.js` 的版本，不覆寫它。兩者都沒有就顯示失敗原因（App 內執行會預覽）。
+- 所以 `stock-widget.js` 必須維持：
+  - 含 `const SCRIPT_VERSION`。
+  - 最後一行是 `// stock-widget:end`。截到自動執行入口之前的檔案仍能編譯，只能靠這行擋下。
+  - 檔尾在 `typeof ListWidget !== "undefined"` 時自己呼叫 `main()`。載入器不另外呼叫，避免跑兩次。
+- 載入器把 Scriptable 物件（`ListWidget`、`Request`、`config`、`args` 等）明確當參數傳給 `new Function`。`stock-widget.js` 用到新的 Scriptable 物件時，要加進 `SCRIPTABLE_API`，否則手機上可能拿不到。
+  - 不用 `importModule`：[官方文件](https://scriptable.app/docs/reference/importmodule/)沒寫它能否用絕對路徑、被匯入的模組看不看得到這些物件。
+  - 也不用頂層 `await`，文件沒寫是否支援。
+- `stock-widget.test.mjs` 用真的 `loader.js` 跑完整 widget，包含 Scriptable 物件不在全域的情況；`loader.test.mjs` 測各種下載失敗。
+- 已知限制：
+  - 推上去的新版若只在 iPhone 上才會壞（Node 測不出來），一樣會被存成「上次的版本」，要再推修正版。
+  - 手機會直接執行 repo 裡的程式碼，repo 被入侵就會跑到惡意程式。
+  - 載入器本身改了才需要重新貼。
+- iPhone 實機是否正常運作，2026-12-23 推出時還沒驗證。
 
 ## 測試注意事項
 

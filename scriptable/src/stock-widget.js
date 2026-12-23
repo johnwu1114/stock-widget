@@ -3,7 +3,7 @@
 const COLUMN_SIZE = 6;
 const REFRESH_INTERVAL = 900000;
 // 顯示在 widget 左下角。改版面或行為就遞增：手機上跑的是不是新版，看截圖就分得出來。
-const SCRIPT_VERSION = "v13";
+const SCRIPT_VERSION = "v14";
 const QUOTE_DEFS = [
     { symbol: "VALU.L", source: "yahoo", code: "VALU.L" },
     { symbol: "USSC.L", source: "yahoo", code: "USSC.L" },
@@ -716,3 +716,5 @@ if (typeof ListWidget !== "undefined") {
         Script.complete();
     });
 }
+
+// stock-widget:end

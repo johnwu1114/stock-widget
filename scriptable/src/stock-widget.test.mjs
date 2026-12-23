@@ -613,7 +613,7 @@ test("UI 冒煙：small／medium／large 完整 main、欄位、顏色、時間�
             assert.equal(runtime.files.get("/documents/stock-widget/last-success.txt"), NIGHT_NOW.toISOString());
             const shown = runtime.texts.map((element) => element.text);
             assert.ok(shown.includes("更新於 21:00"));
-            assert.equal(core.SCRIPT_VERSION, "v13");
+            assert.equal(core.SCRIPT_VERSION, "v14");
             assert.ok(shown.includes(core.SCRIPT_VERSION), "左下角要顯示版本，才分得出手機上跑的是哪一版");
             assert.equal(shown.includes("VALU.L"), family !== "small" || parameter === "left");
             assert.equal(shown.includes("USD/TWD"), family !== "small" || parameter !== "left");
@@ -801,4 +801,67 @@ test("Scriptable 檔尾入口會跑完整 main，Node 載入不讀 Scriptable �
     assert.equal(runtime.widgets.length, 1);
     assert.ok(runtime.files.has("/documents/stock-widget/final.json"));
     assert.equal(core.successTime("2026-10-02T23:59:00Z"), "07:59");
+});
+
+const loaderSource = readFileSync(new URL("./loader.js", import.meta.url), "utf8");
+const LOADER_API = ["ListWidget", "Color", "Font", "LinearGradient", "Point", "Size", "DrawContext", "Path", "Request", "FileManager", "Timer", "Script", "config", "args"];
+const LOADER_CACHE = "/documents/stock-widget/stock-widget-source.js";
+const hasBackground = (node) => Boolean(node?.backgroundImage) || (node?.children || []).some(hasBackground);
+
+// 以 loader.js 跑完整 widget：GitHub 原始檔回 source（Error 代表下載失敗），其他請求走 fixture。
+// asGlobals 為 false 時，Scriptable 物件只以外層函式的參數提供、不在全域，模擬 Scriptable 不把它們放在全域的情況。
+async function runThroughLoader({ source = script, files, asGlobals = true } = {}) {
+    const runtime = makeRuntime({ family: "small", parameter: "left", files, responder: (request) => {
+        if (!request.url.startsWith("https://raw.githubusercontent.com/")) return fixtureResponder(request);
+        if (source instanceof Error) throw source;
+        return source;
+    } });
+    let completions = 0;
+    let submissions = 0;
+    let settle;
+    const completion = new Promise((resolve) => { settle = resolve; });
+    const setWidget = runtime.context.Script.setWidget;
+    runtime.context.Script.setWidget = (widget) => { submissions += 1; setWidget(widget); };
+    runtime.context.Script.complete = () => { completions += 1; settle(); };
+    if (asGlobals) {
+        vm.runInContext(loaderSource, vm.createContext({ ...runtime.context }));
+    } else {
+        const wrapper = vm.runInContext(`(function (${LOADER_API.join(", ")}) {\n${loaderSource}\n})`, vm.createContext({}));
+        wrapper(...LOADER_API.map((name) => runtime.context[name]));
+    }
+    await Promise.race([completion, new Promise((resolve) => setTimeout(resolve, 3000))]);
+    // 多等一下，確認不會再結束第二次。
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    return { runtime, completions, submissions, shown: runtime.texts.map((element) => element.text) };
+}
+
+test("經 loader.js 載入：下載真正的 stock-widget.js、存檔，完整跑一次 main 並讀得到 widget 參數", async () => {
+    for (const asGlobals of [true, false]) {
+        const { runtime, completions, submissions, shown } = await runThroughLoader({ asGlobals });
+        const label = asGlobals ? "全域" : "非全域";
+        assert.equal(completions, 1, label);
+        assert.equal(submissions, 1, label);
+        assert.equal(runtime.state.widget, runtime.widgets[0], label);
+        assert.equal(runtime.widgets.length, 1, label);
+        assert.equal(runtime.requests.length, 18, label);
+        assert.ok(runtime.requests[0].url.startsWith("https://raw.githubusercontent.com/"), label);
+        assert.equal(runtime.files.get(LOADER_CACHE), script, label);
+        assert.ok(shown.includes("VALU.L"), `${label}：small 參數 left 要顯示左欄`);
+        assert.ok(!shown.includes("TWII"), label);
+        assert.ok(shown.includes(core.SCRIPT_VERSION), label);
+        assert.ok(hasBackground(runtime.widgets[0]), `${label}：背景走勢要畫得出來`);
+    }
+});
+
+test("經 loader.js 載入：下載失敗或拿到截斷的檔，改跑上次下載的版本且不覆寫", async () => {
+    const lines = script.split("\n");
+    const truncated = lines.slice(0, lines.indexOf('if (typeof ListWidget !== "undefined") {')).join("\n");
+    for (const [label, source] of [["離線", new Error("offline")], ["截斷", truncated]]) {
+        const files = new Map([[LOADER_CACHE, script]]);
+        const { runtime, completions, submissions, shown } = await runThroughLoader({ source, files });
+        assert.equal(completions, 1, label);
+        assert.equal(submissions, 1, label);
+        assert.equal(runtime.files.get(LOADER_CACHE), script, label);
+        assert.ok(shown.includes("VALU.L"), label);
+    }
 });
