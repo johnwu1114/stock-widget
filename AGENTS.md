@@ -114,7 +114,7 @@ BTC/ETH/USD-TWD 原本走 Coinbase。2026-10-17 實測 `api.coinbase.com` 被台
 
 TWII 現貨 13:30 收盤，夜盤（15:00–隔日 05:00）只有期貨在交易。TWII 那一筆帶 `nightFutures: "TXF"`，bash 會向 TAIFEX 抓夜盤（`MarketType: "1"`），Python 從回傳清單挑近月：清單依到期月排序，第一筆是現貨（`SymbolID` 以 `-P` 結尾），接著第一筆期貨就是近月。
 
-切換規則是比日期：夜盤的 `CDate` ≥ TWSE 現貨的 `d` 就顯示夜盤，標籤改成 `nightSymbol`（`TWII 夜`）；否則顯示現貨。這套規則成立的前提是 `CDate` 標的是夜盤**接續的那個日盤交易日**——2026-10-03（週六）實測，週五夜盤跨到週六 04:59 收盤，`CDate` 仍是 `20261002`。所以下週一 09:00 現貨日期變成 `20261005`，就會自動切回現貨。
+切換規則是比日期：夜盤的 `CDate` ≥ TWSE 現貨的 `d` 就顯示夜盤，標籤改成 `nightSymbol`（`TWII 夜`）；否則顯示現貨。這套規則成立的前提是 `CDate` 標的是夜盤**開始那天的日期**（也就是它前面那個日盤交易日，不是隔天）——2026-12-23 15:58 實測當晚夜盤的 `CDate` 是 `20261223`；2026-10-03（週六）實測，週五夜盤跨到週六 04:59 收盤，`CDate` 仍是 `20261002`。所以下週一 09:00 現貨日期變成 `20261005`，就會自動切回現貨。
 
 日期規則之上還有一道**時段硬閘**：台北時間週一到週五 09:00–15:30 一律顯示現貨（`is_twse_day_hours`）。理由是日期規則在 `spot_date` 為空時會放行夜盤——TWSE 抓取失敗／逾時，或開盤初期 `d` 還沒更新，盤中就會誤顯示 `TWII 夜`（2026-10-07 盤中回報）。
 
@@ -141,6 +141,7 @@ TWII 現貨 13:30 收盤，夜盤（15:00–隔日 05:00）只有期貨在交易
     - 它標的是這份資料所屬的時段。`meta.currentTradingPeriod` 是當下或下一個時段，美股、LSE 開盤前兩者不同（資料仍是前一個時段），不能拿來用。
     - 2026-12-23 本機快取實查（台北時間）：台股 09:00–13:30、LSE 16:00–00:30、美股 22:30–05:00、GC=F 13:00–隔日 12:59、加密幣與匯率 08:00–隔日 07:59。
     - 沒有時段，或最後一根 K 不在時段內，就退回「最後一根 K 的 UTC 日期 00:00 起 24 小時」。
+    - 市場剛進入新時段、第一根 5 分 K 出來之前，Yahoo 回傳的 `timestamp` 是空的、也沒有 `tradingPeriods`，該格不畫圖。這不是 bug：2026-12-23 16:03 LSE 剛開盤時，VALU.L、USSC.L 就是這樣。
   - 只留時段內的點。
   - 最後補上 `regularMarketPrice`，讓線的終點等於畫面上的價格。它的時間用 `regularMarketTime`（沒有就用最後一根 K），夾在「最後一根 K」與「時段終點」之間；`regularMarketTime` 可能晚於收盤（IB01.L 最後 K 是 00:30，rmt 是 02:59）。
   - 輸出 `{start, end, times, points, baseline}`，`baseline` 是 `chartPreviousClose`。
@@ -156,6 +157,7 @@ TWII 現貨 13:30 收盤，夜盤（15:00–隔日 05:00）只有期貨在交易
 - y 軸最高只用到格高的 60%（上緣 `height × 0.4`、下緣 `height - 2`；2026-12-23 使用者先指定 80%，同日改成 70%，再改成 60%），依序列與漲跌基準的最小、最大值縮放。價格平穩的標的會把小波動放大：2026-12-23 IB01.L 有一根 5 分鐘 K 收在 122.90（其餘 123.06–123.12），畫成整個可用高度的尖刺（IB01.L 同日稍後換成 VT）。這是 Yahoo 的原始資料，不要過濾。
 - 兩版依畫面顯示的代號選圖。`TWII` 用 Yahoo `^TWII` 現貨，`TWII 夜` 用 TAIFEX 台指期近月 1 分 K。只有 normalizer 決定日夜盤切換，圖表不另判時段。
   - 每次刷新先向 `getQuoteList` 取夜盤清單。跳過 `-P` 現貨，取第一筆期貨的 `SymbolID`。只接受英數字與連字號。取得合法代碼才 POST 到 `getChartData1M`。桌面版用 `TAIFEX_CHART_<cid>` 傳給 Python。
+  - `getChartData1M` 沒有公開文件，是從 `mis.taifex.com.tw/futures/` 前端延遲載入的 `_nuxt/*.js` chunk 搜出來的（同處還有 `getChartDataTick`、`getChartData1M_mem`）。哪天失效，照同樣方法重找。
   - 時段從近月報價的 `CDate` 當天台北 15:00 到隔日 05:00。取 `Ticks` 第 1 欄時間與第 5 欄收盤價。早於 15:00 的時間算隔日。略過壞值與時段外的點。
   - 用近月報價的 `CRefPrice` 畫虛線。若有 K 棒且 `CLastPrice` 為正，就補上這筆成交價。時間用同筆報價的 `CTime`，缺值用最後一根 K。終點限制在最後一根 K 與收盤之間。
   - 抓取失敗、回傳代碼不符、日期無效或補點後不足兩點時，只略過夜盤圖。現貨與期貨的漲跌基準不同，不能互相代用。
@@ -241,3 +243,12 @@ TWII 現貨 13:30 收盤，夜盤（15:00–隔日 05:00）只有期貨在交易
 測試接著用 `python3 -c <抽出來的腳本>` 搭配手工構造的環境變數，斷言印出的 JSON。注意原始碼是 JS template literal，所以測試裡會把 `\\\\` 還原為 `\\`，寫新測試時請記得這點。
 
 夜盤折線的測資與預期值放在 [stock-widget/night-chart-cases.mjs](stock-widget/night-chart-cases.mjs)，兩份測試共用，並用 `inUtc` 在 UTC 時區下執行：本機是台北時區時，拿掉 `+08:00` 的錯誤也要測得出來。副檔名 `.mjs` 不符合 Übersicht 的 widget 規則（只認 `.js`／`.jsx`／`.coffee`），所以放在 `stock-widget/` 也不會被當成 widget。
+
+## 看實際畫面與突變測試
+
+- 桌面截圖：先用 Swift 的 `CGWindowListCopyWindowInfo` 列出視窗，找擁有者是 Übersicht、layer 為 -1、與主螢幕同大的那個視窗 id（2026-12-23 是 82292，Übersicht 重開後會變），再 `screencapture -x -o -l <id>`。
+  - 整張直接縮小時，widget 會糊成一片白：要先用 `sips -c` 裁出 widget 區域再縮。
+  - 存檔觸發熱重載後，要等 20–60 秒才有畫面。這段時間截到的是空白圖：裁切後的檔案小於約 100KB 就再等一下重拍。
+- `index.jsx` 的突變一律在 scratchpad 的副本上跑（`rsync -a --exclude .git` 複製過去）。每次存檔都會熱重載，並真的打 12 個 Yahoo 請求，連續突變可能被限流（429）。`scriptable/src/` 不會被 Übersicht 載入，可以直接在 repo 上改。
+- 兩版各自實作的解析邊界（數字格式、日期、缺欄位、時區），測資要放進兩份測試共用的檔案。只在一版測時，只改另一版的修改會讓兩版悄悄分歧：2026-12-23 驗收時這樣的突變有 9 個存活。
+- 手機排版要量字寬時，用 `osascript -l JavaScript` 搭配 `$.NSFont.boldSystemFontOfSize(n)` 與 `$(text).sizeWithAttributes(dict).width`；JXA 叫不到 `NSAttributedString.alloc.initWithStringAttributes`。
