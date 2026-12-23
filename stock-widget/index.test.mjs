@@ -64,13 +64,13 @@ test("SVG 依時間連線，填色限於交易時段，平盤置中，不再有�
     // 台北 09:00、11:00、13:30。序列帶著舊版的 baseline 也不得影響縱軸，也不回傳 baselineY。
     const series = { start: 86400, times: [90000, 97200, 106200], points: [8, 12, 9], open: null };
     assert.deepEqual(geometry({ ...series, baseline: 7 }), {
-        line: "6.25,40 18.75,8.4 34.375,32.1",
-        area: "6.25,40 18.75,8.4 34.375,32.1 34.375,42 6.25,42",
+        line: "6.25,40 18.75,12.6 34.375,33.15",
+        area: "6.25,40 18.75,12.6 34.375,33.15 34.375,42 6.25,42",
         openY: null,
     });
     const flat = { start: 86400, times: [86400, 172800], points: [5, 5], open: null };
     assert.deepEqual(geometry(flat).line.split(" ").map((pair) => pair.split(",").map(Number)),
-        [[0, 8.4 + 15.8], [150, 8.4 + 15.8]]);
+        [[0, 12.6 + 13.7], [150, 12.6 + 13.7]]);
     assert.equal(geometry(undefined), null);
     assert.equal(geometry({ ...flat, times: [90000], points: [5] }), null);
     assert.equal(geometry({ ...flat, points: [1, null] }), null);
@@ -82,11 +82,11 @@ test("SVG 依時間連線，填色限於交易時段，平盤置中，不再有�
 test("SVG 開盤線是白色 0.6、線寬 1、3 on／2 off 的虛線，納入縱軸範圍，沒有開盤價時不畫", () => {
     const geometry = (series) => structuredClone(chartGeometry(series));
     const series = { start: 86400, times: [90000, 97200, 106200], points: [8, 12, 9], open: 13 };
-    // 開盤價高於所有點，落在上緣 42 × 0.2；折線最高點 12 因此不再頂到上緣。
+    // 開盤價高於所有點，落在上緣 42 × 0.3；折線最高點 12 因此不再頂到上緣。
     assert.deepEqual(geometry(series), {
-        line: "6.25,40 18.75,14.72 34.375,33.68",
-        area: "6.25,40 18.75,14.72 34.375,33.68 34.375,42 6.25,42",
-        openY: 8.4,
+        line: "6.25,40 18.75,18.08 34.375,34.52",
+        area: "6.25,40 18.75,18.08 34.375,34.52 34.375,42 6.25,42",
+        openY: 12.6,
     });
     // 開盤價低於所有點時落在下緣 42 - 2。
     assert.equal(geometry({ ...series, open: 4 }).openY, 40);

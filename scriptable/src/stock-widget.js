@@ -3,7 +3,7 @@
 const COLUMN_SIZE = 6;
 const REFRESH_INTERVAL = 900000;
 // 顯示在 widget 左下角。改版面或行為就遞增：手機上跑的是不是新版，看截圖就分得出來。
-const SCRIPT_VERSION = "v10";
+const SCRIPT_VERSION = "v11";
 const QUOTE_DEFS = [
     { symbol: "VALU.L", source: "yahoo", code: "VALU.L" },
     { symbol: "USSC.L", source: "yahoo", code: "USSC.L" },
@@ -508,7 +508,7 @@ function drawChart(series, color, width, height) {
         low -= 1;
         high += 1;
     }
-    const top = height * 0.2;
+    const top = height * 0.3;
     const bottom = height - 2;
     const x = (time) => (time - start) / 86400 * width;
     const y = (value) => top + (high - value) / (high - low) * (bottom - top);

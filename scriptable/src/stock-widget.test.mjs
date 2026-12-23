@@ -537,14 +537,14 @@ test("背景折線：依時間連線，填色限於交易時段，沒有開盤�
     const series = { start: 86400, times: [90000, 97200, 106200], points: [8, 12, 9], open: null };
     const image = api.drawChart({ ...series, baseline: 7 }, color, 150, 42);
     const [area, line] = image.layers;
-    assert.deepStrictEqual(line.segments, [["起點", 6.25, 40], ["線段", 18.75, 8.4], ["線段", 34.375, 32.1]]);
+    assert.deepStrictEqual(line.segments, [["起點", 6.25, 40], ["線段", 18.75, 12.6], ["線段", 34.375, 33.15]]);
     assert.deepStrictEqual(area.segments, [...line.segments, ["線段", 34.375, 42], ["線段", 6.25, 42], ["封閉"]]);
     assert.deepStrictEqual(image.layers.map((layer) => [layer.color.hex, layer.color.alpha]), [["3ddc69", 0.12], ["3ddc69", 0.5]]);
     assert.equal(strokeLayers(image).length, 1);
     assert.equal(line.width, 1.2);
     const flat = api.drawChart({ start: 86400, times: [86400, 172800], points: [5, 5], open: null }, color, 150, 22);
     assert.equal(flat.layers.length, 2);
-    assert.deepStrictEqual(flat.layers[1].segments, [["起點", 0, 12.2], ["線段", 150, 12.2]]);
+    assert.deepStrictEqual(flat.layers[1].segments, [["起點", 0, 13.3], ["線段", 150, 13.3]]);
 });
 
 test("背景折線：開盤價是白色 0.6、線寬 1、3 on／2 off 的虛線，畫在折線之下，並納入縱軸範圍", () => {
@@ -557,16 +557,16 @@ test("背景折線：開盤價是白色 0.6、線寬 1、3 on／2 off 的虛線�
     // 只有開盤線與折線兩次 stroke，沒有方向色的橫向虛線。
     assert.deepStrictEqual(strokeLayers(image).map((layer) => [layer.color.hex, layer.width]), [["ffffff", 1], ["ff513f", 1.2]]);
     const [, openLine, line] = image.layers;
-    // 開盤價高於所有點，落在上緣 height × 0.2；每 5pt 一段、畫 3pt，橫跨整格。
-    assert.deepStrictEqual(openLine.segments.slice(0, 4), [["起點", 0, 8.4], ["線段", 3, 8.4], ["起點", 5, 8.4], ["線段", 8, 8.4]]);
-    assert.deepStrictEqual(openLine.segments.at(-1), ["線段", 148, 8.4]);
+    // 開盤價高於所有點，落在上緣 height × 0.3；每 5pt 一段、畫 3pt，橫跨整格。
+    assert.deepStrictEqual(openLine.segments.slice(0, 4), [["起點", 0, 12.6], ["線段", 3, 12.6], ["起點", 5, 12.6], ["線段", 8, 12.6]]);
+    assert.deepStrictEqual(openLine.segments.at(-1), ["線段", 148, 12.6]);
     assert.equal(openLine.segments.length, 60);
     // 折線最高點 12 因此不再頂到上緣。
-    assert.deepStrictEqual(line.segments, [["起點", 6.25, 40], ["線段", 18.75, 14.72], ["線段", 34.375, 33.68]]);
+    assert.deepStrictEqual(line.segments, [["起點", 6.25, 40], ["線段", 18.75, 18.08], ["線段", 34.375, 34.52]]);
     // 開盤價低於所有點時落在下緣 height - 2。
     const below = api.drawChart({ ...series, open: 4 }, color, 150, 22);
     assert.deepStrictEqual(below.layers[1].segments[0], ["起點", 0, 20]);
-    assert.deepStrictEqual(below.layers[2].segments, [["起點", 6.25, 12.2], ["線段", 18.75, 4.4], ["線段", 34.375, 10.25]]);
+    assert.deepStrictEqual(below.layers[2].segments, [["起點", 6.25, 13.3], ["線段", 18.75, 6.6], ["線段", 34.375, 11.625]]);
 });
 
 function quoteCells(widget) {
@@ -608,7 +608,7 @@ test("UI 冒煙：small／medium／large 完整 main、欄位、顏色、時間�
             assert.equal(runtime.files.get("/documents/stock-widget/last-success.txt"), NIGHT_NOW.toISOString());
             const shown = runtime.texts.map((element) => element.text);
             assert.ok(shown.includes("更新於 21:00"));
-            assert.equal(core.SCRIPT_VERSION, "v10");
+            assert.equal(core.SCRIPT_VERSION, "v11");
             assert.ok(shown.includes(core.SCRIPT_VERSION), "左下角要顯示版本，才分得出手機上跑的是哪一版");
             assert.equal(shown.includes("VALU.L"), family !== "small" || parameter === "left");
             assert.equal(shown.includes("USD/TWD"), family !== "small" || parameter !== "left");

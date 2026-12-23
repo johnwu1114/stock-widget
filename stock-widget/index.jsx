@@ -678,7 +678,7 @@ function chartGeometry(series) {
     }
     const width = 150;
     const height = 42;
-    const top = height * 0.2;
+    const top = height * 0.3;
     const bottom = height - 2;
     const x = (time) => (time - start) / 86400 * width;
     const y = (value) => top + (high - value) / (high - low) * (bottom - top);
