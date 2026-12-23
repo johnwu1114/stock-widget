@@ -26,8 +26,8 @@ const helperMatch = source.match(
     /export const command = liveCommand;\n\n([\s\S]*?)\n\nconst renderChart = /,
 );
 assert.ok(helperMatch, "必須能抽出 render 的純函式");
-const { quoteUrl, shellQuote, splitOutput, chartGeometry } = vm.runInNewContext(
-    `${helperMatch[1]}\n({ quoteUrl, shellQuote, splitOutput, chartGeometry })`,
+const { quoteUrl, shellQuote, splitOutput, chartGeometry, OPEN_LINE_STYLE } = vm.runInNewContext(
+    `${helperMatch[1]}\n({ quoteUrl, shellQuote, splitOutput, chartGeometry, OPEN_LINE_STYLE })`,
 );
 
 test("桌面版 12 筆報價頁網址與 iPhone 逐筆相同", () => {
@@ -48,7 +48,7 @@ test("shellQuote 保留單引號，避免 shell 展開網址內容", () => {
 
 test("拆行保留單行或多行報價，折線損壞或缺少時仍可顯示報價，空輸出保留佔位", () => {
     const quoteJson = '{"updatedAt":"","quotes":[]}';
-    const charts = { TWII: { start: 86400, times: [90000, 90000], points: [1, 2], baseline: 0 } };
+    const charts = { TWII: { start: 86400, times: [90000, 90000], points: [1, 2], open: 0 } };
     const chartLine = JSON.stringify({ charts });
     const split = (output) => structuredClone(splitOutput(output));
     assert.deepEqual(split(quoteJson), { quoteJson, charts: {} });
@@ -59,18 +59,16 @@ test("拆行保留單行或多行報價，折線損壞或缺少時仍可顯示�
     assert.throws(() => JSON.parse(split(`損壞\n${chartLine}`).quoteJson), SyntaxError);
 });
 
-test("SVG 依時間連線，填色限於交易時段，昨收納入範圍，平盤置中", () => {
+test("SVG 依時間連線，填色限於交易時段，平盤置中，不再有昨收線", () => {
     const geometry = (series) => structuredClone(chartGeometry(series));
-    // 台北 09:00、11:00、13:30。
-    const series = { start: 86400, times: [90000, 97200, 106200], points: [8, 12, 9], baseline: 9 };
-    assert.deepEqual(geometry(series), {
+    // 台北 09:00、11:00、13:30。序列帶著舊版的 baseline 也不得影響縱軸，也不回傳 baselineY。
+    const series = { start: 86400, times: [90000, 97200, 106200], points: [8, 12, 9], open: null };
+    assert.deepEqual(geometry({ ...series, baseline: 7 }), {
         line: "6.25,40 18.75,8.4 34.375,32.1",
         area: "6.25,40 18.75,8.4 34.375,32.1 34.375,42 6.25,42",
-        baselineY: 32.1,
+        openY: null,
     });
-    assert.equal(geometry({ ...series, baseline: 7 }).baselineY, 40);
-    const flat = { start: 86400, times: [86400, 172800], points: [5, 5], baseline: null };
-    assert.equal(geometry(flat).baselineY, null);
+    const flat = { start: 86400, times: [86400, 172800], points: [5, 5], open: null };
     assert.deepEqual(geometry(flat).line.split(" ").map((pair) => pair.split(",").map(Number)),
         [[0, 8.4 + 15.8], [150, 8.4 + 15.8]]);
     assert.equal(geometry(undefined), null);
@@ -81,17 +79,53 @@ test("SVG 依時間連線，填色限於交易時段，昨收納入範圍，平�
     assert.equal(geometry({ ...flat, start: null }), null);
 });
 
-const yahooPayload = (price, previousClose, closes = [price], timestamp = closes.map((_, i) => 90000 + i * 300), regularMarketTime) =>
+test("SVG 開盤線是白色 0.6、線寬 1、3 on／2 off 的虛線，納入縱軸範圍，沒有開盤價時不畫", () => {
+    const geometry = (series) => structuredClone(chartGeometry(series));
+    const series = { start: 86400, times: [90000, 97200, 106200], points: [8, 12, 9], open: 13 };
+    // 開盤價高於所有點，落在上緣 42 × 0.2；折線最高點 12 因此不再頂到上緣。
+    assert.deepEqual(geometry(series), {
+        line: "6.25,40 18.75,14.72 34.375,33.68",
+        area: "6.25,40 18.75,14.72 34.375,33.68 34.375,42 6.25,42",
+        openY: 8.4,
+    });
+    // 開盤價低於所有點時落在下緣 42 - 2。
+    assert.equal(geometry({ ...series, open: 4 }).openY, 40);
+    for (const open of [null, undefined, "13", Infinity]) {
+        assert.equal(geometry({ ...series, open }).openY, null, String(open));
+    }
+    assert.deepEqual(structuredClone(OPEN_LINE_STYLE), {
+        stroke: "#ffffff", strokeOpacity: "0.6", strokeWidth: "1", strokeDasharray: "3 2", vectorEffect: "non-scaling-stroke",
+    });
+    // renderChart 是 JSX，Node 不能執行：檢查原始碼只剩一條 <line>，樣式整組取自 OPEN_LINE_STYLE 且不被覆寫。
+    const renderSource = source.match(/\nconst renderChart = [\s\S]*?\n};\n/)[0];
+    assert.equal(renderSource.match(/<line\b/g).length, 1);
+    assert.match(renderSource, /<line x1="0" x2="150" y1=\{openY\} y2=\{openY\} \{\.\.\.OPEN_LINE_STYLE\} \/>/);
+    assert.doesNotMatch(renderSource, /baseline/);
+    // 繪製順序：填色 → 開盤線 → 折線（折線在最上層）。
+    const order = ["<polygon", "<line", "<polyline"].map((tag) => renderSource.indexOf(tag));
+    assert.ok(order[0] !== -1 && order[0] < order[1] && order[1] < order[2], String(order));
+});
+
+const yahooPayload = (price, previousClose, closes = [price], timestamp = closes.map((_, i) => 90000 + i * 300), regularMarketTime, opens = closes) =>
     JSON.stringify({
         chart: {
             result: [{
                 meta: { symbol: "VWRA.L", regularMarketPrice: price, regularMarketTime, chartPreviousClose: previousClose, currency: "USD" },
                 timestamp,
-                indicators: { quote: [{ close: closes }] },
+                indicators: { quote: [{ open: opens, close: closes }] },
             }],
             error: null,
         },
     });
+const withoutOpen = (payload) => {
+    const data = JSON.parse(payload);
+    delete data.chart.result[0].indicators.quote[0].open;
+    return JSON.stringify(data);
+};
+// GC=F 剛換日時的實際樣子：沒有 timestamp，quote[0] 是空物件。
+const emptyQuotePayload = (price, previousClose) => JSON.stringify({
+    chart: { result: [{ meta: { symbol: "GC=F", regularMarketPrice: price, chartPreviousClose: previousClose }, indicators: { quote: [{}] } }], error: null },
+});
 
 function runCharts({ yahoo = {}, yahooCache = {} }, defs = iphone.QUOTE_DEFS) {
     const codes = iphone.sourceCodes(defs).yahoo || [];
@@ -119,8 +153,8 @@ test("折線優先取即時資料，跳過缺值與非數字，最後補最新�
     };
     const cached = yahooPayload(80, 81, [82, 79]);
     assert.deepEqual(runCharts({ yahoo, yahooCache: { "VALU.L": cached, AVES: cached } }), {
-        "VALU.L": { start: 86400, times: [90000, 90600, 90600], points: [98, 99.5, 100], baseline: 97 },
-        "USSC.L": { start: 86400, times: [90000, 90000], points: [11, 12], baseline: null },
+        "VALU.L": { start: 86400, times: [90000, 90600, 90600], points: [98, 99.5, 100], open: 98 },
+        "USSC.L": { start: 86400, times: [90000, 90000], points: [11, 12], open: 11 },
     });
 });
 
@@ -136,11 +170,12 @@ test("折線以最後有效 K 棒決定台北 08:00，成對過濾並限制最�
         "GC=F": yahooPayload("Infinity", 9, [12]),
     };
     const charts = runCharts({ yahoo });
+    // VALU.L 的開盤價取 86399 那根，它在視窗之前。
     assert.deepEqual(charts, {
-        "VALU.L": { start: 86400, times: [86400, 90000, 91000], points: [10, 13, 15], baseline: 9 },
-        "USSC.L": { start: 86400, times: [90000, 90000], points: [12, 15], baseline: 9 },
-        AVDV: { start: 86400, times: [90000, 172800], points: [12, 15], baseline: 9 },
-        AVES: { start: 86400, times: [90000, 90000], points: [12, 15], baseline: 9 },
+        "VALU.L": { start: 86400, times: [86400, 90000, 91000], points: [10, 13, 15], open: 8 },
+        "USSC.L": { start: 86400, times: [90000, 90000], points: [12, 15], open: 12 },
+        AVDV: { start: 86400, times: [90000, 172800], points: [12, 15], open: 12 },
+        AVES: { start: 86400, times: [90000, 90000], points: [12, 15], open: 12 },
     });
     for (const def of iphone.QUOTE_DEFS) {
         assert.deepEqual(charts[def.symbol] ?? null, iphone.chartSeries(def, { yahoo }), def.symbol);
@@ -150,11 +185,47 @@ test("折線以最後有效 K 棒決定台北 08:00，成對過濾並限制最�
 test("折線在最新價無效或 JSON 損壞時改讀快取，沒有可用資料就略過", () => {
     const yahoo = { AVES: "{", AVDV: yahooPayload("Infinity", 20, [21]), "IB01.L": "429" };
     const yahooCache = { AVES: yahooPayload(12, 10, [11]), AVDV: yahooPayload(32, 30, [31]) };
+    // 開盤價跟著被選中的快取走，AVDV 不取即時資料的 21。
     assert.deepEqual(runCharts({ yahoo, yahooCache }), {
-        AVES: { start: 86400, times: [90000, 90000], points: [11, 12], baseline: 10 },
-        AVDV: { start: 86400, times: [90000, 90000], points: [31, 32], baseline: 30 },
+        AVES: { start: 86400, times: [90000, 90000], points: [11, 12], open: 11 },
+        AVDV: { start: 86400, times: [90000, 90000], points: [31, 32], open: 31 },
     });
     assert.deepEqual(runCharts({ yahoo }), {});
+});
+
+test("折線開盤價取第一根時間與開盤價都有效的 K 棒，不套用視窗，並與 iPhone 逐檔對拍", () => {
+    const yahoo = {
+        // 首根 open 為 null、第二根不是有限數字，取第三根；open 與 close 各自獨立。
+        "VALU.L": yahooPayload(15, 9, [10, 11, 12], [90000, 90300, 90600], undefined, [null, "NaN", "10.5"]),
+        // open 所在的 K 在視窗之前（台北 1970-01-01 09:00），仍取它而不是視窗內的 9。
+        "USSC.L": yahooPayload(15, 9, [6, 10, 12], [3600, 86400, 90000], undefined, [7, 9, 11]),
+        // 只看 timestamp 與 open：close 缺值的 K 仍可提供開盤價。
+        AVDV: yahooPayload(15, 9, [null, 12], [90000, 90300], undefined, [8, 11]),
+        // timestamp 不是有限數字的那對整對略過，即使 open 有值。
+        AVES: yahooPayload(15, 9, [5, 6, 10, 12], [null, "Infinity", 90000, 90300], undefined, [4, 5, 9, 11]),
+        // 0 是有效的開盤價，不能被真假值判斷跳過。
+        "TWD=X": yahooPayload(15, 9, [10, 12], [90000, 90300], undefined, [0, 8]),
+        "IB01.L": withoutOpen(yahooPayload(15, 9, [10, 12])),
+        "^GSPC": yahooPayload(15, 9, [10, 12], undefined, undefined, "10"),
+        "^TWII": yahooPayload(15, 9, [10, 12], undefined, undefined, [null, "錯誤"]),
+        "009816.TW": yahooPayload(15, 9, [10, 12], undefined, undefined, []),
+        // 例外會讓整段改印空的 charts，其他檔的序列仍在就代表沒有丟例外。
+        "GC=F": emptyQuotePayload(4500, 4490),
+    };
+    const charts = runCharts({ yahoo });
+    assert.deepEqual(charts["VALU.L"], { start: 86400, times: [90000, 90300, 90600, 90600], points: [10, 11, 12, 15], open: 10.5 });
+    assert.deepEqual(charts["USSC.L"], { start: 86400, times: [86400, 90000, 90000], points: [10, 12, 15], open: 7 });
+    assert.equal(charts.AVDV.open, 8);
+    assert.equal(charts.AVES.open, 9);
+    assert.equal(charts["USD/TWD"].open, 0);
+    for (const symbol of ["IB01.L", "S&P500", "TWII", "009816.TW"]) {
+        assert.ok(charts[symbol], symbol);
+        assert.equal(charts[symbol].open, null, symbol);
+    }
+    assert.equal(charts["XAU/USD"], undefined);
+    for (const def of iphone.QUOTE_DEFS) {
+        assert.deepEqual(charts[def.symbol] ?? null, iphone.chartSeries(def, { yahoo }), def.symbol);
+    }
 });
 
 test("折線與 iPhone 的 chartSeries 逐檔對拍，TWII 用備援代碼、BTC/USD 用主代碼", () => {
@@ -170,8 +241,12 @@ test("折線與 iPhone 的 chartSeries 逐檔對拍，TWII 用備援代碼、BTC
     };
     const defs = [...iphone.QUOTE_DEFS, { symbol: "無 Yahoo 來源", source: "kraken", code: "BTC-USD" }];
     const charts = runCharts(input, defs);
-    assert.deepEqual(charts.TWII, { start: 86400, times: [90000, 90000], points: [101, 102], baseline: 100 });
-    assert.deepEqual(charts["BTC/USD"], { start: 86400, times: [90000, 90000], points: [21, 22], baseline: 20 });
+    assert.deepEqual(charts.TWII, { start: 86400, times: [90000, 90000], points: [101, 102], open: 101 });
+    assert.deepEqual(charts["BTC/USD"], { start: 86400, times: [90000, 90000], points: [21, 22], open: 21 });
+    // payload 都有 chartPreviousClose，但圖已不畫昨收線，序列只有四個欄位。
+    for (const series of Object.values(charts)) {
+        assert.deepEqual(Object.keys(series), ["start", "times", "points", "open"]);
+    }
     for (const def of defs) {
         assert.deepEqual(charts[def.symbol] ?? null, iphone.chartSeries(def, input), def.symbol);
     }

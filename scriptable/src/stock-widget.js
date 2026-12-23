@@ -3,7 +3,7 @@
 const COLUMN_SIZE = 6;
 const REFRESH_INTERVAL = 900000;
 // 顯示在 widget 左下角。改版面或行為就遞增：手機上跑的是不是新版，看截圖就分得出來。
-const SCRIPT_VERSION = "v8";
+const SCRIPT_VERSION = "v10";
 const QUOTE_DEFS = [
     { symbol: "VALU.L", source: "yahoo", code: "VALU.L" },
     { symbol: "USSC.L", source: "yahoo", code: "USSC.L" },
@@ -230,13 +230,24 @@ function chartNumber(value) {
     return Number.isFinite(value) ? value : null;
 }
 
+// 開盤價取第一根時間與開盤價都有效的 K 棒，不套用視窗：取的是 range=1d 這一段的開盤。
+function chartOpen(timestamps, opens) {
+    if (!Array.isArray(opens)) return null;
+    for (let i = 0; i < Math.min(timestamps.length, opens.length); i++) {
+        const open = chartNumber(opens[i]);
+        if (chartNumber(timestamps[i]) !== null && open !== null) return open;
+    }
+    return null;
+}
+
 function chartSeries(def, input) {
     const code = yahooCode(def);
     if (!code) return null;
     const payload = [input.yahoo?.[code], input.yahooCache?.[code]].find(isYahooPayloadUsable);
     if (!payload) return null;
     const { meta, timestamp, indicators } = yahooResult(payload);
-    const closes = indicators?.quote?.[0]?.close;
+    const quote = indicators?.quote?.[0];
+    const closes = quote?.close;
     if (!Array.isArray(timestamp) || !Array.isArray(closes)) return null;
     const bars = [];
     for (let i = 0; i < Math.min(timestamp.length, closes.length); i++) {
@@ -259,7 +270,7 @@ function chartSeries(def, input) {
         points.push(price);
     }
     if (points.length < 2) return null;
-    return { start, times, points, baseline: chartNumber(meta.chartPreviousClose) };
+    return { start, times, points, open: chartOpen(timestamp, quote.open) };
 }
 
 function parseKraken(def, payload) {
@@ -488,8 +499,9 @@ function drawChart(series, color, width, height) {
     context.opaque = false;
     context.respectScreenScale = true;
 
-    const { start, times, points, baseline } = series;
-    const range = baseline === null ? points : [...points, baseline];
+    const { start, times, points, open } = series;
+    const hasOpen = Number.isFinite(open);
+    const range = hasOpen ? [...points, open] : points;
     let low = Math.min(...range);
     let high = Math.max(...range);
     if (low === high) {
@@ -519,16 +531,17 @@ function drawChart(series, color, width, height) {
     context.addPath(area);
     context.fillPath();
 
-    if (baseline !== null) {
-        const guide = new Path();
-        const level = y(baseline);
-        for (let x = 0; x < width; x += 6) {
-            guide.move(new Point(x, level));
-            guide.addLine(new Point(Math.min(x + 3, width), level));
+    if (hasOpen) {
+        // 背景只有開盤線，不畫昨收（原因見 AGENTS.md〈點擊開頁與背景折線〉）。
+        const openLine = new Path();
+        const level = y(open);
+        for (let x = 0; x < width; x += 5) {
+            openLine.move(new Point(x, level));
+            openLine.addLine(new Point(Math.min(x + 3, width), level));
         }
-        context.setStrokeColor(new Color(color.hex, 0.2));
-        context.setLineWidth(0.6);
-        context.addPath(guide);
+        context.setStrokeColor(new Color("ffffff", 0.6));
+        context.setLineWidth(1);
+        context.addPath(openLine);
         context.strokePath();
     }
     context.setStrokeColor(new Color(color.hex, 0.5));

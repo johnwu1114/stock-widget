@@ -16,17 +16,26 @@ assert.ok(pythonMatch, "必須能從原版抽出 Python normalizer");
 const pythonScript = pythonMatch[1].replaceAll("\\\\", "\\");
 const NIGHT_NOW = new Date("2026-10-02T21:00:00+08:00");
 const DAY_NOW = new Date("2026-10-07T10:08:00+08:00");
-const yahooPayload = (price, previousClose, closes = [price], timestamp = closes.map((_, i) => 90000 + i * 300), regularMarketTime) =>
+const yahooPayload = (price, previousClose, closes = [price], timestamp = closes.map((_, i) => 90000 + i * 300), regularMarketTime, opens = closes) =>
     JSON.stringify({
         chart: {
             result: [{
                 meta: { symbol: "VWRA.L", regularMarketPrice: price, regularMarketTime, chartPreviousClose: previousClose, currency: "USD" },
                 timestamp,
-                indicators: { quote: [{ close: closes }] },
+                indicators: { quote: [{ open: opens, close: closes }] },
             }],
             error: null,
         },
     });
+const withoutOpen = (payload) => {
+    const data = JSON.parse(payload);
+    delete data.chart.result[0].indicators.quote[0].open;
+    return JSON.stringify(data);
+};
+// GC=F 剛換日時的實際樣子：沒有 timestamp，quote[0] 是空物件。
+const emptyQuotePayload = (price, previousClose) => JSON.stringify({
+    chart: { result: [{ meta: { symbol: "GC=F", regularMarketPrice: price, chartPreviousClose: previousClose }, indicators: { quote: [{}] } }], error: null },
+});
 
 const krakenPayload = (last, open) => JSON.stringify({ error: [], result: { XXBTZUSD: { c: [last, "0.001"], o: open } } });
 const twseIndexPayload = (date) => JSON.stringify({ msgArray: [{ c: "t00", ch: "t00.tw", d: date, y: "48353.49", z: "48475.74" }], rtcode: "0000" });
@@ -114,9 +123,12 @@ test("折線資料：優先使用即時資料，跳過缺值與非數字，最�
     const yahooCache = { "VWRA.L": yahooPayload(80, 81, [82, 79]) };
     const live = yahooPayload("100", "97", [98, null, "99.5", false, " ", "錯誤", "Infinity"]);
     const series = (payload) => core.chartSeries(YAHOO_DEF, { yahoo: { "VWRA.L": payload }, yahooCache });
-    assert.deepStrictEqual(series(live), { start: 86400, times: [90000, 90600, 90600], points: [98, 99.5, 100], baseline: 97 });
-    assert.deepStrictEqual(series(yahooPayload(null, 97, [90, 91])), { start: 86400, times: [90000, 90300, 90300], points: [82, 79, 80], baseline: 81 });
-    assert.deepStrictEqual(series(yahooPayload(100, null, [99])), { start: 86400, times: [90000, 90000], points: [99, 100], baseline: null });
+    assert.deepStrictEqual(series(live), { start: 86400, times: [90000, 90600, 90600], points: [98, 99.5, 100], open: 98 });
+    // payload 有 chartPreviousClose，但圖已不畫昨收線，序列不帶 baseline。
+    assert.deepStrictEqual(Object.keys(series(live)), ["start", "times", "points", "open"]);
+    // 開盤價跟著被選中的快取走，不取即時資料的 90。
+    assert.deepStrictEqual(series(yahooPayload(null, 97, [90, 91])), { start: 86400, times: [90000, 90300, 90300], points: [82, 79, 80], open: 82 });
+    assert.deepStrictEqual(series(yahooPayload(100, null, [99])), { start: 86400, times: [90000, 90000], points: [99, 100], open: 99 });
     assert.equal(series(yahooPayload(100, 97, [null])), null, "即時資料可用但點數不足時不混用快取");
     assert.equal(core.chartSeries(YAHOO_DEF, { yahoo: { "VWRA.L": "429" } }), null);
 });
@@ -125,8 +137,9 @@ test("折線資料：以最後有效 K 棒決定台北 08:00，時間與價格�
     const series = (payload) => core.chartSeries(YAHOO_DEF, { yahoo: { "VWRA.L": payload } });
     const payload = yahooPayload(15, 9, [8, 10, 11, null, 12, 13, "Infinity", 14],
         [86399, 86400, null, 87000, "Infinity", 90000, 172800], 91000);
+    // 開盤價取 86399 那根，它在視窗之前。
     assert.deepStrictEqual(series(payload), {
-        start: 86400, times: [86400, 90000, 91000], points: [10, 13, 15], baseline: 9,
+        start: 86400, times: [86400, 90000, 91000], points: [10, 13, 15], open: 8,
     });
     assert.equal(series(yahooPayload(15, 9, [12], [])), null);
     assert.equal(series(yahooPayload(15, 9, [null, 12], [90000, null])), null);
@@ -137,9 +150,34 @@ test("折線資料：最新價時間不得早於最後有效 K 棒或超過視�
     for (const [time, expected] of [[89000, 90000], [180000, 172800], [undefined, 90000], ["NaN", 90000]]) {
         const yahoo = { "VWRA.L": yahooPayload(15, 9, [12], [90000], time) };
         assert.deepStrictEqual(core.chartSeries(YAHOO_DEF, { yahoo }), {
-            start: 86400, times: [90000, expected], points: [12, 15], baseline: 9,
+            start: 86400, times: [90000, expected], points: [12, 15], open: 12,
         });
     }
+});
+
+test("折線資料：開盤價取第一根時間與開盤價都有效的 K 棒，不套用視窗", () => {
+    const series = (payload) => core.chartSeries(YAHOO_DEF, { yahoo: { "VWRA.L": payload } });
+    const openOf = (payload) => series(payload).open;
+    // 首根 open 為 null、第二根不是有限數字，取第三根；open 與 close 各自獨立。
+    assert.deepStrictEqual(series(yahooPayload(15, 9, [10, 11, 12], [90000, 90300, 90600], undefined, [null, "NaN", "10.5"])), {
+        start: 86400, times: [90000, 90300, 90600, 90600], points: [10, 11, 12, 15], open: 10.5,
+    });
+    // open 所在的 K 在視窗之前（台北 1970-01-01 09:00），仍取它而不是視窗內的 9。
+    assert.deepStrictEqual(series(yahooPayload(15, 9, [6, 10, 12], [3600, 86400, 90000], undefined, [7, 9, 11])), {
+        start: 86400, times: [86400, 90000, 90000], points: [10, 12, 15], open: 7,
+    });
+    // 只看 timestamp 與 open：close 缺值的 K 仍可提供開盤價。
+    assert.equal(openOf(yahooPayload(15, 9, [null, 12], [90000, 90300], undefined, [8, 11])), 8);
+    // timestamp 不是有限數字的那對整對略過，即使 open 有值。
+    assert.equal(openOf(yahooPayload(15, 9, [5, 6, 10, 12], [null, "Infinity", 90000, 90300], undefined, [4, 5, 9, 11])), 9);
+    // 0 是有效的開盤價，不能被真假值判斷跳過。
+    assert.equal(openOf(yahooPayload(15, 9, [10, 12], [90000, 90300], undefined, [0, 8])), 0);
+    assert.equal(openOf(withoutOpen(yahooPayload(15, 9, [10, 12]))), null);
+    assert.equal(openOf(yahooPayload(15, 9, [10, 12], undefined, undefined, "10")), null);
+    assert.equal(openOf(yahooPayload(15, 9, [10, 12], undefined, undefined, [null, "錯誤"])), null);
+    assert.equal(openOf(yahooPayload(15, 9, [10, 12], [90000, 90300], undefined, [])), null);
+    assert.doesNotThrow(() => series(emptyQuotePayload(4500, 4490)));
+    assert.equal(series(emptyQuotePayload(4500, 4490)), null);
 });
 
 test("折線資料：台股取 Yahoo 備援代碼，加密幣取 Yahoo 主代碼", () => {
@@ -148,9 +186,9 @@ test("折線資料：台股取 Yahoo 備援代碼，加密幣取 Yahoo 主代碼
         "009816.TW": yahooPayload(14, 12, [13]),
         "BTC-USD": yahooPayload(22, 20, [21]),
     };
-    assert.deepStrictEqual(core.chartSeries(TWII_DEF, { yahoo }), { start: 86400, times: [90000, 90000], points: [101, 102], baseline: 100 });
-    assert.deepStrictEqual(core.chartSeries(STOCK_DEF, { yahoo }), { start: 86400, times: [90000, 90000], points: [13, 14], baseline: 12 });
-    assert.deepStrictEqual(core.chartSeries(BTC_DEF, { yahoo }), { start: 86400, times: [90000, 90000], points: [21, 22], baseline: 20 });
+    assert.deepStrictEqual(core.chartSeries(TWII_DEF, { yahoo }), { start: 86400, times: [90000, 90000], points: [101, 102], open: 101 });
+    assert.deepStrictEqual(core.chartSeries(STOCK_DEF, { yahoo }), { start: 86400, times: [90000, 90000], points: [13, 14], open: 13 });
+    assert.deepStrictEqual(core.chartSeries(BTC_DEF, { yahoo }), { start: 86400, times: [90000, 90000], points: [21, 22], open: 21 });
     assert.equal(core.chartSeries({ source: "kraken", code: "BTC-USD" }, { yahoo }), null);
 });
 
@@ -489,25 +527,46 @@ function fixtureResponder(request) {
     return JSON.stringify({ msgArray: [{ c: "009816", z: "-", trade: { z: "13.05" }, y: "13.5" }] });
 }
 
-test("背景折線：依時間連線，填色限於交易時段，昨收虛線橫跨整格", () => {
+// 填色用 fillPath、線用 strokePath；只有 stroke 的圖層有 width。
+const strokeLayers = (image) => image.layers.filter((layer) => "width" in layer);
+
+test("背景折線：依時間連線，填色限於交易時段，沒有開盤價時只畫填色與折線", () => {
     const { api, context } = makeRuntime();
     const color = new context.Color("3ddc69");
-    // 台北 09:00、11:00、13:30。
-    const series = { start: 86400, times: [90000, 97200, 106200], points: [8, 12, 9], baseline: 9 };
-    const image = api.drawChart(series, color, 150, 42);
-    const [area, guide, line] = image.layers;
+    // 台北 09:00、11:00、13:30。序列帶著舊版的 baseline 也不得畫昨收線或影響縱軸。
+    const series = { start: 86400, times: [90000, 97200, 106200], points: [8, 12, 9], open: null };
+    const image = api.drawChart({ ...series, baseline: 7 }, color, 150, 42);
+    const [area, line] = image.layers;
     assert.deepStrictEqual(line.segments, [["起點", 6.25, 40], ["線段", 18.75, 8.4], ["線段", 34.375, 32.1]]);
     assert.deepStrictEqual(area.segments, [...line.segments, ["線段", 34.375, 42], ["線段", 6.25, 42], ["封閉"]]);
-    assert.deepStrictEqual(guide.segments.slice(0, 3), [["起點", 0, 32.1], ["線段", 3, 32.1], ["起點", 6, 32.1]]);
-    assert.deepStrictEqual(guide.segments.at(-1), ["線段", 147, 32.1]);
-    assert.deepStrictEqual(image.layers.map((layer) => layer.color.alpha), [0.12, 0.2, 0.5]);
+    assert.deepStrictEqual(image.layers.map((layer) => [layer.color.hex, layer.color.alpha]), [["3ddc69", 0.12], ["3ddc69", 0.5]]);
+    assert.equal(strokeLayers(image).length, 1);
     assert.equal(line.width, 1.2);
-    const outside = api.drawChart({ ...series, baseline: 7 }, color, 150, 22);
-    assert.deepStrictEqual(outside.layers[1].segments[0], ["起點", 0, 20]);
-    assert.deepStrictEqual(outside.layers[2].segments[1], ["線段", 18.75, 4.4]);
-    const flat = api.drawChart({ start: 86400, times: [86400, 172800], points: [5, 5], baseline: null }, color, 150, 22);
+    const flat = api.drawChart({ start: 86400, times: [86400, 172800], points: [5, 5], open: null }, color, 150, 22);
     assert.equal(flat.layers.length, 2);
     assert.deepStrictEqual(flat.layers[1].segments, [["起點", 0, 12.2], ["線段", 150, 12.2]]);
+});
+
+test("背景折線：開盤價是白色 0.6、線寬 1、3 on／2 off 的虛線，畫在折線之下，並納入縱軸範圍", () => {
+    const { api, context } = makeRuntime();
+    const color = new context.Color("ff513f");
+    const series = { start: 86400, times: [90000, 97200, 106200], points: [8, 12, 9], open: 13 };
+    const image = api.drawChart(series, color, 150, 42);
+    assert.deepStrictEqual(image.layers.map((layer) => [layer.color.hex, layer.color.alpha]),
+        [["ff513f", 0.12], ["ffffff", 0.6], ["ff513f", 0.5]]);
+    // 只有開盤線與折線兩次 stroke，沒有方向色的橫向虛線。
+    assert.deepStrictEqual(strokeLayers(image).map((layer) => [layer.color.hex, layer.width]), [["ffffff", 1], ["ff513f", 1.2]]);
+    const [, openLine, line] = image.layers;
+    // 開盤價高於所有點，落在上緣 height × 0.2；每 5pt 一段、畫 3pt，橫跨整格。
+    assert.deepStrictEqual(openLine.segments.slice(0, 4), [["起點", 0, 8.4], ["線段", 3, 8.4], ["起點", 5, 8.4], ["線段", 8, 8.4]]);
+    assert.deepStrictEqual(openLine.segments.at(-1), ["線段", 148, 8.4]);
+    assert.equal(openLine.segments.length, 60);
+    // 折線最高點 12 因此不再頂到上緣。
+    assert.deepStrictEqual(line.segments, [["起點", 6.25, 40], ["線段", 18.75, 14.72], ["線段", 34.375, 33.68]]);
+    // 開盤價低於所有點時落在下緣 height - 2。
+    const below = api.drawChart({ ...series, open: 4 }, color, 150, 22);
+    assert.deepStrictEqual(below.layers[1].segments[0], ["起點", 0, 20]);
+    assert.deepStrictEqual(below.layers[2].segments, [["起點", 6.25, 12.2], ["線段", 18.75, 4.4], ["線段", 34.375, 10.25]]);
 });
 
 function quoteCells(widget) {
@@ -523,7 +582,7 @@ const symbolOf = (cell) => cell.children.find((child) => child.children).childre
 
 test("背景折線：夜盤、佔位與缺少序列的報價不畫圖", () => {
     const { api } = makeRuntime();
-    const charts = { TWII: { start: 86400, times: [90000, 90000], points: [10, 11], baseline: 9 } };
+    const charts = { TWII: { start: 86400, times: [90000, 90000], points: [10, 11], open: 9 } };
     const cell = (quote, data) => quoteCells(api.createWidget(JSON.stringify([quote]), "large", "", "", DAY_NOW, data))[0];
     assert.ok(cell(SPOT_QUOTE, charts).backgroundImage);
     assert.equal(cell(NIGHT_QUOTE, charts).backgroundImage, undefined);
@@ -549,7 +608,7 @@ test("UI 冒煙：small／medium／large 完整 main、欄位、顏色、時間�
             assert.equal(runtime.files.get("/documents/stock-widget/last-success.txt"), NIGHT_NOW.toISOString());
             const shown = runtime.texts.map((element) => element.text);
             assert.ok(shown.includes("更新於 21:00"));
-            assert.equal(core.SCRIPT_VERSION, "v8");
+            assert.equal(core.SCRIPT_VERSION, "v10");
             assert.ok(shown.includes(core.SCRIPT_VERSION), "左下角要顯示版本，才分得出手機上跑的是哪一版");
             assert.equal(shown.includes("VALU.L"), family !== "small" || parameter === "left");
             assert.equal(shown.includes("USD/TWD"), family !== "small" || parameter !== "left");
@@ -581,7 +640,9 @@ test("UI 冒煙：small／medium／large 完整 main、欄位、顏色、時間�
                     assert.equal(image.size.width, 150);
                     assert.equal(image.size.height, family === "large" ? 42 : 22);
                     assert.equal(image.layers.at(-1).segments.length, 4);
-                    assert.ok(image.layers.every((layer) => layer.color.hex === (quote.direction === "up" ? "3ddc69" : "ff513f")));
+                    // 填色、折線用方向色；中間是白色開盤線（fixture 的開盤價 99），不再有昨收線。
+                    const tone = quote.direction === "up" ? "3ddc69" : "ff513f";
+                    assert.deepStrictEqual(image.layers.map((layer) => layer.color.hex), [tone, "ffffff", tone], symbol);
                 }
                 const arrow = quote.direction === "up" ? "▲" : "▼";
                 const rows = cell.children.filter((child) => child.children);

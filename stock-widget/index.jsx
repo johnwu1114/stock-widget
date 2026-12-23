@@ -71,6 +71,15 @@ def chart_number(value):
         return None
     return number if math.isfinite(number) else None
 
+# 開盤價取第一根時間與開盤價都有效的 K 棒，不套用視窗：取的是 range=1d 這一段的開盤。
+def chart_open(timestamps, opens):
+    if not isinstance(opens, list):
+        return None
+    for t, v in zip(map(chart_number, timestamps), map(chart_number, opens)):
+        if t is not None and v is not None:
+            return v
+    return None
+
 def chart_series(index):
     for key in (f"YAHOO_JSON_{index}", f"YAHOO_JSON_CACHE_{index}"):
         try:
@@ -85,7 +94,8 @@ def chart_series(index):
         # 最新價可用就選定這份資料，點數不足也不混用快取。
         try:
             timestamps = result["timestamp"]
-            closes = result["indicators"]["quote"][0]["close"]
+            quote = result["indicators"]["quote"][0]
+            closes = quote["close"]
         except (KeyError, IndexError, TypeError):
             return None
         if not isinstance(timestamps, list) or not isinstance(closes, list):
@@ -109,7 +119,7 @@ def chart_series(index):
         points.append(price)
         if len(points) < 2:
             return None
-        return {"start": start, "times": times, "points": points, "baseline": chart_number(meta.get("chartPreviousClose"))}
+        return {"start": start, "times": times, "points": points, "open": chart_open(timestamps, quote.get("open"))}
 
 try:
     defs = json.loads(os.environ["QUOTE_DEFS_JSON"])
@@ -655,11 +665,11 @@ function splitOutput(output) {
 
 function chartGeometry(series) {
     if (!series || !Array.isArray(series.points)) return null;
-    const { start, times, points, baseline } = series;
+    const { start, times, points, open } = series;
     if (points.length < 2 || !points.every(Number.isFinite)) return null;
     if (!Number.isFinite(start) || !Array.isArray(times) || times.length !== points.length || !times.every(Number.isFinite)) return null;
-    const hasBaseline = Number.isFinite(baseline);
-    const range = hasBaseline ? [...points, baseline] : points;
+    const hasOpen = Number.isFinite(open);
+    const range = hasOpen ? [...points, open] : points;
     let low = Math.min(...range);
     let high = Math.max(...range);
     if (low === high) {
@@ -674,20 +684,26 @@ function chartGeometry(series) {
     const y = (value) => top + (high - value) / (high - low) * (bottom - top);
     const line = points.map((value, index) => `${x(times[index])},${y(value)}`).join(" ");
     const area = `${line} ${x(times[times.length - 1])},${height} ${x(times[0])},${height}`;
-    return { line, area, baselineY: hasBaseline ? y(baseline) : null };
+    return { line, area, openY: hasOpen ? y(open) : null };
 }
+
+// 背景只有開盤線，不畫昨收（原因見 AGENTS.md〈點擊開頁與背景折線〉）。放在純函式區，測試才抽得到樣式。
+const OPEN_LINE_STYLE = {
+    stroke: "#ffffff",
+    strokeOpacity: "0.6",
+    strokeWidth: "1",
+    strokeDasharray: "3 2",
+    vectorEffect: "non-scaling-stroke",
+};
 
 const renderChart = (series, direction) => {
     const geometry = chartGeometry(series);
     if (!geometry) return null;
-    const { line, area, baselineY } = geometry;
+    const { line, area, openY } = geometry;
     return (
         <svg className={`quote-chart ${direction}`} viewBox="0 0 150 42" preserveAspectRatio="none" aria-hidden="true">
             <polygon points={area} fill="currentColor" fillOpacity="0.12" />
-            {baselineY !== null && (
-                <line x1="0" x2="150" y1={baselineY} y2={baselineY} stroke="currentColor"
-                    strokeOpacity="0.2" strokeWidth="0.6" strokeDasharray="3 3" vectorEffect="non-scaling-stroke" />
-            )}
+            {openY !== null && <line x1="0" x2="150" y1={openY} y2={openY} {...OPEN_LINE_STYLE} />}
             <polyline points={line} fill="none" stroke="currentColor" strokeOpacity="0.5"
                 strokeWidth="1.2" vectorEffect="non-scaling-stroke" />
         </svg>
