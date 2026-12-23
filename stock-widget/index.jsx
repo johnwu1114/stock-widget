@@ -84,16 +84,32 @@ def chart_series(index):
 
         # 最新價可用就選定這份資料，點數不足也不混用快取。
         try:
+            timestamps = result["timestamp"]
             closes = result["indicators"]["quote"][0]["close"]
         except (KeyError, IndexError, TypeError):
             return None
-        if not isinstance(closes, list):
+        if not isinstance(timestamps, list) or not isinstance(closes, list):
             return None
-        points = [n for n in map(chart_number, closes) if n is not None]
+        bars = [(t, v) for t, v in zip(map(chart_number, timestamps), map(chart_number, closes))
+                if t is not None and v is not None]
+        if not bars:
+            return None
+
+        # 以最後一根有效 K 棒的 UTC 日期為準，UTC 00:00 即台北 08:00。
+        last_bar = bars[-1][0]
+        start = math.floor(last_bar / 86400) * 86400
+        times, points = [], []
+        for t, v in bars:
+            if t >= start:
+                times.append(t)
+                points.append(v)
+        market_time = chart_number(meta.get("regularMarketTime"))
+        t = market_time if market_time is not None else last_bar
+        times.append(min(start + 86400, max(last_bar, t)))
         points.append(price)
         if len(points) < 2:
             return None
-        return {"points": points, "baseline": chart_number(meta.get("chartPreviousClose"))}
+        return {"start": start, "times": times, "points": points, "baseline": chart_number(meta.get("chartPreviousClose"))}
 
 try:
     defs = json.loads(os.environ["QUOTE_DEFS_JSON"])
@@ -639,8 +655,9 @@ function splitOutput(output) {
 
 function chartGeometry(series) {
     if (!series || !Array.isArray(series.points)) return null;
-    const { points, baseline } = series;
+    const { start, times, points, baseline } = series;
     if (points.length < 2 || !points.every(Number.isFinite)) return null;
+    if (!Number.isFinite(start) || !Array.isArray(times) || times.length !== points.length || !times.every(Number.isFinite)) return null;
     const hasBaseline = Number.isFinite(baseline);
     const range = hasBaseline ? [...points, baseline] : points;
     let low = Math.min(...range);
@@ -649,19 +666,24 @@ function chartGeometry(series) {
         low -= 1;
         high += 1;
     }
-    // 與 iPhone large 相同，150 × 42 的座標上下各留 2。
-    const y = (value) => 2 + (high - value) / (high - low) * 38;
-    const line = points.map((value, index) => `${150 * index / (points.length - 1)},${y(value)}`).join(" ");
-    return { line, baselineY: hasBaseline ? y(baseline) : null };
+    const width = 150;
+    const height = 42;
+    const top = height * 0.2;
+    const bottom = height - 2;
+    const x = (time) => (time - start) / 86400 * width;
+    const y = (value) => top + (high - value) / (high - low) * (bottom - top);
+    const line = points.map((value, index) => `${x(times[index])},${y(value)}`).join(" ");
+    const area = `${line} ${x(times[times.length - 1])},${height} ${x(times[0])},${height}`;
+    return { line, area, baselineY: hasBaseline ? y(baseline) : null };
 }
 
 const renderChart = (series, direction) => {
     const geometry = chartGeometry(series);
     if (!geometry) return null;
-    const { line, baselineY } = geometry;
+    const { line, area, baselineY } = geometry;
     return (
         <svg className={`quote-chart ${direction}`} viewBox="0 0 150 42" preserveAspectRatio="none" aria-hidden="true">
-            <polygon points={`${line} 150,42 0,42`} fill="currentColor" fillOpacity="0.12" />
+            <polygon points={area} fill="currentColor" fillOpacity="0.12" />
             {baselineY !== null && (
                 <line x1="0" x2="150" y1={baselineY} y2={baselineY} stroke="currentColor"
                     strokeOpacity="0.2" strokeWidth="0.6" strokeDasharray="3 3" vectorEffect="non-scaling-stroke" />

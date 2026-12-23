@@ -3,7 +3,7 @@
 const COLUMN_SIZE = 6;
 const REFRESH_INTERVAL = 900000;
 // 顯示在 widget 左下角。改版面或行為就遞增：手機上跑的是不是新版，看截圖就分得出來。
-const SCRIPT_VERSION = "v7";
+const SCRIPT_VERSION = "v8";
 const QUOTE_DEFS = [
     { symbol: "VALU.L", source: "yahoo", code: "VALU.L" },
     { symbol: "USSC.L", source: "yahoo", code: "USSC.L" },
@@ -235,14 +235,31 @@ function chartSeries(def, input) {
     if (!code) return null;
     const payload = [input.yahoo?.[code], input.yahooCache?.[code]].find(isYahooPayloadUsable);
     if (!payload) return null;
-    const { meta, indicators } = yahooResult(payload);
+    const { meta, timestamp, indicators } = yahooResult(payload);
     const closes = indicators?.quote?.[0]?.close;
-    if (!Array.isArray(closes)) return null;
-    const points = closes.map(chartNumber).filter(Number.isFinite);
+    if (!Array.isArray(timestamp) || !Array.isArray(closes)) return null;
+    const bars = [];
+    for (let i = 0; i < Math.min(timestamp.length, closes.length); i++) {
+        const time = chartNumber(timestamp[i]);
+        const close = chartNumber(closes[i]);
+        if (time !== null && close !== null) bars.push({ time, close });
+    }
+    if (!bars.length) return null;
+
+    // 以最後一根有效 K 棒的 UTC 日期為準，UTC 00:00 即台北 08:00。
+    const lastBar = bars[bars.length - 1].time;
+    const start = Math.floor(lastBar / 86400) * 86400;
+    const visible = bars.filter((bar) => bar.time >= start);
+    const times = visible.map((bar) => bar.time);
+    const points = visible.map((bar) => bar.close);
     const price = chartNumber(meta.regularMarketPrice);
-    if (price !== null) points.push(price);
+    if (price !== null) {
+        const time = chartNumber(meta.regularMarketTime) ?? lastBar;
+        times.push(Math.min(start + 86400, Math.max(lastBar, time)));
+        points.push(price);
+    }
     if (points.length < 2) return null;
-    return { points, baseline: chartNumber(meta.chartPreviousClose) };
+    return { start, times, points, baseline: chartNumber(meta.chartPreviousClose) };
 }
 
 function parseKraken(def, payload) {
@@ -471,7 +488,7 @@ function drawChart(series, color, width, height) {
     context.opaque = false;
     context.respectScreenScale = true;
 
-    const { points, baseline } = series;
+    const { start, times, points, baseline } = series;
     const range = baseline === null ? points : [...points, baseline];
     let low = Math.min(...range);
     let high = Math.max(...range);
@@ -479,11 +496,14 @@ function drawChart(series, color, width, height) {
         low -= 1;
         high += 1;
     }
-    const y = (value) => 2 + (high - value) / (high - low) * (height - 4);
+    const top = height * 0.2;
+    const bottom = height - 2;
+    const x = (time) => (time - start) / 86400 * width;
+    const y = (value) => top + (high - value) / (high - low) * (bottom - top);
     const line = new Path();
     const area = new Path();
     points.forEach((value, index) => {
-        const point = new Point(width * index / (points.length - 1), y(value));
+        const point = new Point(x(times[index]), y(value));
         if (index === 0) {
             line.move(point);
             area.move(point);
@@ -492,8 +512,8 @@ function drawChart(series, color, width, height) {
             area.addLine(point);
         }
     });
-    area.addLine(new Point(width, height));
-    area.addLine(new Point(0, height));
+    area.addLine(new Point(x(times[times.length - 1]), height));
+    area.addLine(new Point(x(times[0]), height));
     area.closeSubpath();
     context.setFillColor(new Color(color.hex, 0.12));
     context.addPath(area);

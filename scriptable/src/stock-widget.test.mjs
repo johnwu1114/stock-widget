@@ -16,9 +16,18 @@ assert.ok(pythonMatch, "必須能從原版抽出 Python normalizer");
 const pythonScript = pythonMatch[1].replaceAll("\\\\", "\\");
 const NIGHT_NOW = new Date("2026-10-02T21:00:00+08:00");
 const DAY_NOW = new Date("2026-10-07T10:08:00+08:00");
-const yahooPayload = (price, previousClose, closes = [price]) => JSON.stringify({
-    chart: { result: [{ meta: { symbol: "VWRA.L", regularMarketPrice: price, chartPreviousClose: previousClose, currency: "USD" }, indicators: { quote: [{ close: closes }] } }], error: null },
-});
+const yahooPayload = (price, previousClose, closes = [price], timestamp = closes.map((_, i) => 90000 + i * 300), regularMarketTime) =>
+    JSON.stringify({
+        chart: {
+            result: [{
+                meta: { symbol: "VWRA.L", regularMarketPrice: price, regularMarketTime, chartPreviousClose: previousClose, currency: "USD" },
+                timestamp,
+                indicators: { quote: [{ close: closes }] },
+            }],
+            error: null,
+        },
+    });
+
 const krakenPayload = (last, open) => JSON.stringify({ error: [], result: { XXBTZUSD: { c: [last, "0.001"], o: open } } });
 const twseIndexPayload = (date) => JSON.stringify({ msgArray: [{ c: "t00", ch: "t00.tw", d: date, y: "48353.49", z: "48475.74" }], rtcode: "0000" });
 const taifexNightPayload = (date, nearMonthLastPrice = "49346.00") => JSON.stringify({
@@ -105,11 +114,32 @@ test("折線資料：優先使用即時資料，跳過缺值與非數字，最�
     const yahooCache = { "VWRA.L": yahooPayload(80, 81, [82, 79]) };
     const live = yahooPayload("100", "97", [98, null, "99.5", false, " ", "錯誤", "Infinity"]);
     const series = (payload) => core.chartSeries(YAHOO_DEF, { yahoo: { "VWRA.L": payload }, yahooCache });
-    assert.deepStrictEqual(series(live), { points: [98, 99.5, 100], baseline: 97 });
-    assert.deepStrictEqual(series(yahooPayload(null, 97, [90, 91])), { points: [82, 79, 80], baseline: 81 });
-    assert.deepStrictEqual(series(yahooPayload(100, null, [99])), { points: [99, 100], baseline: null });
+    assert.deepStrictEqual(series(live), { start: 86400, times: [90000, 90600, 90600], points: [98, 99.5, 100], baseline: 97 });
+    assert.deepStrictEqual(series(yahooPayload(null, 97, [90, 91])), { start: 86400, times: [90000, 90300, 90300], points: [82, 79, 80], baseline: 81 });
+    assert.deepStrictEqual(series(yahooPayload(100, null, [99])), { start: 86400, times: [90000, 90000], points: [99, 100], baseline: null });
     assert.equal(series(yahooPayload(100, 97, [null])), null, "即時資料可用但點數不足時不混用快取");
     assert.equal(core.chartSeries(YAHOO_DEF, { yahoo: { "VWRA.L": "429" } }), null);
+});
+
+test("折線資料：以最後有效 K 棒決定台北 08:00，時間與價格成對過濾", () => {
+    const series = (payload) => core.chartSeries(YAHOO_DEF, { yahoo: { "VWRA.L": payload } });
+    const payload = yahooPayload(15, 9, [8, 10, 11, null, 12, 13, "Infinity", 14],
+        [86399, 86400, null, 87000, "Infinity", 90000, 172800], 91000);
+    assert.deepStrictEqual(series(payload), {
+        start: 86400, times: [86400, 90000, 91000], points: [10, 13, 15], baseline: 9,
+    });
+    assert.equal(series(yahooPayload(15, 9, [12], [])), null);
+    assert.equal(series(yahooPayload(15, 9, [null, 12], [90000, null])), null);
+    assert.equal(series(yahooPayload("Infinity", 9, [12])), null);
+});
+
+test("折線資料：最新價時間不得早於最後有效 K 棒或超過視窗終點", () => {
+    for (const [time, expected] of [[89000, 90000], [180000, 172800], [undefined, 90000], ["NaN", 90000]]) {
+        const yahoo = { "VWRA.L": yahooPayload(15, 9, [12], [90000], time) };
+        assert.deepStrictEqual(core.chartSeries(YAHOO_DEF, { yahoo }), {
+            start: 86400, times: [90000, expected], points: [12, 15], baseline: 9,
+        });
+    }
 });
 
 test("折線資料：台股取 Yahoo 備援代碼，加密幣取 Yahoo 主代碼", () => {
@@ -118,9 +148,9 @@ test("折線資料：台股取 Yahoo 備援代碼，加密幣取 Yahoo 主代碼
         "009816.TW": yahooPayload(14, 12, [13]),
         "BTC-USD": yahooPayload(22, 20, [21]),
     };
-    assert.deepStrictEqual(core.chartSeries(TWII_DEF, { yahoo }), { points: [101, 102], baseline: 100 });
-    assert.deepStrictEqual(core.chartSeries(STOCK_DEF, { yahoo }), { points: [13, 14], baseline: 12 });
-    assert.deepStrictEqual(core.chartSeries(BTC_DEF, { yahoo }), { points: [21, 22], baseline: 20 });
+    assert.deepStrictEqual(core.chartSeries(TWII_DEF, { yahoo }), { start: 86400, times: [90000, 90000], points: [101, 102], baseline: 100 });
+    assert.deepStrictEqual(core.chartSeries(STOCK_DEF, { yahoo }), { start: 86400, times: [90000, 90000], points: [13, 14], baseline: 12 });
+    assert.deepStrictEqual(core.chartSeries(BTC_DEF, { yahoo }), { start: 86400, times: [90000, 90000], points: [21, 22], baseline: 20 });
     assert.equal(core.chartSeries({ source: "kraken", code: "BTC-USD" }, { yahoo }), null);
 });
 
@@ -459,19 +489,25 @@ function fixtureResponder(request) {
     return JSON.stringify({ msgArray: [{ c: "009816", z: "-", trade: { z: "13.05" }, y: "13.5" }] });
 }
 
-test("背景折線：基準價納入範圍，等距連線、填色與虛線分層，平盤置中", () => {
+test("背景折線：依時間連線，填色限於交易時段，昨收虛線橫跨整格", () => {
     const { api, context } = makeRuntime();
     const color = new context.Color("3ddc69");
-    const image = api.drawChart({ points: [10, 12, 11], baseline: 8 }, color, 150, 42);
+    // 台北 09:00、11:00、13:30。
+    const series = { start: 86400, times: [90000, 97200, 106200], points: [8, 12, 9], baseline: 9 };
+    const image = api.drawChart(series, color, 150, 42);
     const [area, guide, line] = image.layers;
-    assert.deepStrictEqual(line.segments, [["起點", 0, 21], ["線段", 75, 2], ["線段", 150, 11.5]]);
-    assert.deepStrictEqual(area.segments, [...line.segments, ["線段", 150, 42], ["線段", 0, 42], ["封閉"]]);
-    assert.deepStrictEqual(guide.segments.slice(0, 3), [["起點", 0, 40], ["線段", 3, 40], ["起點", 6, 40]]);
+    assert.deepStrictEqual(line.segments, [["起點", 6.25, 40], ["線段", 18.75, 8.4], ["線段", 34.375, 32.1]]);
+    assert.deepStrictEqual(area.segments, [...line.segments, ["線段", 34.375, 42], ["線段", 6.25, 42], ["封閉"]]);
+    assert.deepStrictEqual(guide.segments.slice(0, 3), [["起點", 0, 32.1], ["線段", 3, 32.1], ["起點", 6, 32.1]]);
+    assert.deepStrictEqual(guide.segments.at(-1), ["線段", 147, 32.1]);
     assert.deepStrictEqual(image.layers.map((layer) => layer.color.alpha), [0.12, 0.2, 0.5]);
     assert.equal(line.width, 1.2);
-    const flat = api.drawChart({ points: [5, 5], baseline: null }, color, 150, 22);
+    const outside = api.drawChart({ ...series, baseline: 7 }, color, 150, 22);
+    assert.deepStrictEqual(outside.layers[1].segments[0], ["起點", 0, 20]);
+    assert.deepStrictEqual(outside.layers[2].segments[1], ["線段", 18.75, 4.4]);
+    const flat = api.drawChart({ start: 86400, times: [86400, 172800], points: [5, 5], baseline: null }, color, 150, 22);
     assert.equal(flat.layers.length, 2);
-    assert.deepStrictEqual(flat.layers[1].segments, [["起點", 0, 11], ["線段", 150, 11]]);
+    assert.deepStrictEqual(flat.layers[1].segments, [["起點", 0, 12.2], ["線段", 150, 12.2]]);
 });
 
 function quoteCells(widget) {
@@ -487,7 +523,7 @@ const symbolOf = (cell) => cell.children.find((child) => child.children).childre
 
 test("背景折線：夜盤、佔位與缺少序列的報價不畫圖", () => {
     const { api } = makeRuntime();
-    const charts = { TWII: { points: [10, 11], baseline: 9 } };
+    const charts = { TWII: { start: 86400, times: [90000, 90000], points: [10, 11], baseline: 9 } };
     const cell = (quote, data) => quoteCells(api.createWidget(JSON.stringify([quote]), "large", "", "", DAY_NOW, data))[0];
     assert.ok(cell(SPOT_QUOTE, charts).backgroundImage);
     assert.equal(cell(NIGHT_QUOTE, charts).backgroundImage, undefined);
@@ -513,7 +549,7 @@ test("UI 冒煙：small／medium／large 完整 main、欄位、顏色、時間�
             assert.equal(runtime.files.get("/documents/stock-widget/last-success.txt"), NIGHT_NOW.toISOString());
             const shown = runtime.texts.map((element) => element.text);
             assert.ok(shown.includes("更新於 21:00"));
-            assert.equal(core.SCRIPT_VERSION, "v7");
+            assert.equal(core.SCRIPT_VERSION, "v8");
             assert.ok(shown.includes(core.SCRIPT_VERSION), "左下角要顯示版本，才分得出手機上跑的是哪一版");
             assert.equal(shown.includes("VALU.L"), family !== "small" || parameter === "left");
             assert.equal(shown.includes("USD/TWD"), family !== "small" || parameter !== "left");

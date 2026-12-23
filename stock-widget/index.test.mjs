@@ -48,7 +48,7 @@ test("shellQuote 保留單引號，避免 shell 展開網址內容", () => {
 
 test("拆行保留單行或多行報價，折線損壞或缺少時仍可顯示報價，空輸出保留佔位", () => {
     const quoteJson = '{"updatedAt":"","quotes":[]}';
-    const charts = { TWII: { points: [1, 2], baseline: 0 } };
+    const charts = { TWII: { start: 86400, times: [90000, 90000], points: [1, 2], baseline: 0 } };
     const chartLine = JSON.stringify({ charts });
     const split = (output) => structuredClone(splitOutput(output));
     assert.deepEqual(split(quoteJson), { quoteJson, charts: {} });
@@ -59,32 +59,36 @@ test("拆行保留單行或多行報價，折線損壞或缺少時仍可顯示�
     assert.throws(() => JSON.parse(split(`損壞\n${chartLine}`).quoteJson), SyntaxError);
 });
 
-test("SVG 平盤置中，昨收納入範圍，盤中點等距排列且上下留白", () => {
+test("SVG 依時間連線，填色限於交易時段，昨收納入範圍，平盤置中", () => {
     const geometry = (series) => structuredClone(chartGeometry(series));
-    assert.deepEqual(geometry({ points: [5, 5], baseline: null }), { line: "0,21 150,21", baselineY: null });
-    assert.deepEqual(geometry({ points: [10, 12, 11], baseline: 8 }), {
-        line: "0,21 75,2 150,11.5",
-        baselineY: 40,
+    // 台北 09:00、11:00、13:30。
+    const series = { start: 86400, times: [90000, 97200, 106200], points: [8, 12, 9], baseline: 9 };
+    assert.deepEqual(geometry(series), {
+        line: "6.25,40 18.75,8.4 34.375,32.1",
+        area: "6.25,40 18.75,8.4 34.375,32.1 34.375,42 6.25,42",
+        baselineY: 32.1,
     });
+    assert.equal(geometry({ ...series, baseline: 7 }).baselineY, 40);
+    const flat = { start: 86400, times: [86400, 172800], points: [5, 5], baseline: null };
+    assert.equal(geometry(flat).baselineY, null);
+    assert.deepEqual(geometry(flat).line.split(" ").map((pair) => pair.split(",").map(Number)),
+        [[0, 8.4 + 15.8], [150, 8.4 + 15.8]]);
     assert.equal(geometry(undefined), null);
-    assert.equal(geometry({ points: [5] }), null);
-    assert.equal(geometry({ points: [1, null] }), null);
+    assert.equal(geometry({ ...flat, times: [90000], points: [5] }), null);
+    assert.equal(geometry({ ...flat, points: [1, null] }), null);
+    assert.equal(geometry({ ...flat, times: [90000] }), null);
+    assert.equal(geometry({ ...flat, times: [90000, null] }), null);
+    assert.equal(geometry({ ...flat, start: null }), null);
 });
 
-const yahooPayload = (price, previousClose, closes = [price]) =>
+const yahooPayload = (price, previousClose, closes = [price], timestamp = closes.map((_, i) => 90000 + i * 300), regularMarketTime) =>
     JSON.stringify({
         chart: {
-            result: [
-                {
-                    meta: {
-                        symbol: "VWRA.L",
-                        regularMarketPrice: price,
-                        chartPreviousClose: previousClose,
-                        currency: "USD",
-                    },
-                    indicators: { quote: [{ close: closes }] },
-                },
-            ],
+            result: [{
+                meta: { symbol: "VWRA.L", regularMarketPrice: price, regularMarketTime, chartPreviousClose: previousClose, currency: "USD" },
+                timestamp,
+                indicators: { quote: [{ close: closes }] },
+            }],
             error: null,
         },
     });
@@ -115,17 +119,40 @@ test("折線優先取即時資料，跳過缺值與非數字，最後補最新�
     };
     const cached = yahooPayload(80, 81, [82, 79]);
     assert.deepEqual(runCharts({ yahoo, yahooCache: { "VALU.L": cached, AVES: cached } }), {
-        "VALU.L": { points: [98, 99.5, 100], baseline: 97 },
-        "USSC.L": { points: [11, 12], baseline: null },
+        "VALU.L": { start: 86400, times: [90000, 90600, 90600], points: [98, 99.5, 100], baseline: 97 },
+        "USSC.L": { start: 86400, times: [90000, 90000], points: [11, 12], baseline: null },
     });
+});
+
+test("折線以最後有效 K 棒決定台北 08:00，成對過濾並限制最新價時間", () => {
+    const yahoo = {
+        "VALU.L": yahooPayload(15, 9, [8, 10, 11, null, 12, 13, "Infinity", 14],
+            [86399, 86400, null, 87000, "Infinity", 90000, 172800], 91000),
+        "USSC.L": yahooPayload(15, 9, [12], [90000], 89000),
+        AVDV: yahooPayload(15, 9, [12], [90000], 180000),
+        AVES: yahooPayload(15, 9, [12], [90000], "NaN"),
+        "IB01.L": yahooPayload(15, 9, [12], []),
+        "^GSPC": yahooPayload(15, 9, [null, 12], [90000, null]),
+        "GC=F": yahooPayload("Infinity", 9, [12]),
+    };
+    const charts = runCharts({ yahoo });
+    assert.deepEqual(charts, {
+        "VALU.L": { start: 86400, times: [86400, 90000, 91000], points: [10, 13, 15], baseline: 9 },
+        "USSC.L": { start: 86400, times: [90000, 90000], points: [12, 15], baseline: 9 },
+        AVDV: { start: 86400, times: [90000, 172800], points: [12, 15], baseline: 9 },
+        AVES: { start: 86400, times: [90000, 90000], points: [12, 15], baseline: 9 },
+    });
+    for (const def of iphone.QUOTE_DEFS) {
+        assert.deepEqual(charts[def.symbol] ?? null, iphone.chartSeries(def, { yahoo }), def.symbol);
+    }
 });
 
 test("折線在最新價無效或 JSON 損壞時改讀快取，沒有可用資料就略過", () => {
     const yahoo = { AVES: "{", AVDV: yahooPayload("Infinity", 20, [21]), "IB01.L": "429" };
     const yahooCache = { AVES: yahooPayload(12, 10, [11]), AVDV: yahooPayload(32, 30, [31]) };
     assert.deepEqual(runCharts({ yahoo, yahooCache }), {
-        AVES: { points: [11, 12], baseline: 10 },
-        AVDV: { points: [31, 32], baseline: 30 },
+        AVES: { start: 86400, times: [90000, 90000], points: [11, 12], baseline: 10 },
+        AVDV: { start: 86400, times: [90000, 90000], points: [31, 32], baseline: 30 },
     });
     assert.deepEqual(runCharts({ yahoo }), {});
 });
@@ -143,8 +170,8 @@ test("折線與 iPhone 的 chartSeries 逐檔對拍，TWII 用備援代碼、BTC
     };
     const defs = [...iphone.QUOTE_DEFS, { symbol: "無 Yahoo 來源", source: "kraken", code: "BTC-USD" }];
     const charts = runCharts(input, defs);
-    assert.deepEqual(charts.TWII, { points: [101, 102], baseline: 100 });
-    assert.deepEqual(charts["BTC/USD"], { points: [21, 22], baseline: 20 });
+    assert.deepEqual(charts.TWII, { start: 86400, times: [90000, 90000], points: [101, 102], baseline: 100 });
+    assert.deepEqual(charts["BTC/USD"], { start: 86400, times: [90000, 90000], points: [21, 22], baseline: 20 });
     for (const def of defs) {
         assert.deepEqual(charts[def.symbol] ?? null, iphone.chartSeries(def, input), def.symbol);
     }
