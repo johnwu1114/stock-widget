@@ -134,6 +134,11 @@ TWII 現貨 13:30 收盤，夜盤（15:00–隔日 05:00）只有期貨在交易
   - medium 不顯示漲跌值。
   - 在 Scriptable App 內手動執行時預覽 large，與主畫面實際使用的尺寸相同。
   - small 只顯示一欄：widget 參數填 `left` 顯示左欄，其他值顯示右欄。
+  - Yahoo 請求用 `interval=5m&range=1d`（Übersicht 是 `interval=1d`），拿盤中序列畫每格的背景折線（`chartSeries`、`drawChart`）。2026-12-23 實測 8 檔（含 LSE、美股、指數、台股、期貨、加密幣、匯率），兩種 interval 的 `regularMarketPrice` 與 `chartPreviousClose` 完全相同，漲跌計算不受影響。請求測試寫死「與 bash URL 的唯一差異是 interval」。
+  - 折線序列不進 `normalize` 的輸出、也不寫進 `final.json`：`normalize` 要與 Python 對拍，多一個欄位就對不上。TWSE 為主來源的兩筆用 fallback 的 Yahoo 序列；TWII 夜盤不畫，因為夜盤漲跌的基準是期貨、走勢卻是現貨。
+  - medium、large 每格設 `url` 開報價頁（`quoteUrl`）。small 不設：官方文件寫明 stack 的 `url` 只在 medium、large 有效。
+  - large 每格兩行：「代號｜漲跌幅」「價格｜漲跌值」。舊版是三行，右側比左側低一行，2026-12-23 使用者回報沒對齊。
+  - 背景圖固定畫成 150×42pt（large）或 150×22pt（medium、small），實際格寬依機型約 123–160pt；iOS 怎麼縮放 stack 的 `backgroundImage`、點擊後由哪個 App 開頁，v6（2026-12-23）時還沒在實機確認。繪圖丟例外時只略過該格背景，不能讓整片掉進 `main` 的 catch。
 - 版面不要寫死欄寬：每一格都放彈性 spacer，iOS 才會依 widget 寬度平分各欄。2026-12-13 在 iPhone 上實測，欄寬寫死 130pt 時，large 右側空一塊、下半部也空著。large 的列距也用彈性 spacer 撐滿高度，最後一列後面也要放一個，否則底部時間會貼著最後一列。medium 只有約 155pt 高，維持固定列距。左右 padding 16pt，與 iOS 內建 widget 相同；只留 10pt 時文字會貼到圓角。
 - widget 左下角顯示 `SCRIPT_VERSION`，改版面或行為時要遞增。手機上的程式要使用者自己貼進 Scriptable，從截圖看不出貼的是不是新版。2026-12-14 使用者回報「還是跑版」，量了截圖的分隔線，位置與舊版逐像素相同，才知道手機上跑的仍是舊版。
 - 測試會從 `index.jsx` 抽出 Python normalizer，用同一組輸入對拍 JS 版，並逐欄比對 `QUOTE_DEFS`。只要改了 Python 的正規化規則，JS 版也要跟著改。

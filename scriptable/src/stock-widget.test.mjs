@@ -82,6 +82,48 @@ test("QUOTE_DEFS 與 COLUMN_SIZE 逐欄照抄，所有衍生來源只取自定�
     assert.equal(core.buildRequests().length, 17);
 });
 
+test("報價頁：逐檔使用 Yahoo 代碼、對應站台與正確的網址編碼", () => {
+    const urls = {
+        "VALU.L": "https://finance.yahoo.com/quote/VALU.L/",
+        "USSC.L": "https://finance.yahoo.com/quote/USSC.L/",
+        AVDV: "https://finance.yahoo.com/quote/AVDV/",
+        AVES: "https://finance.yahoo.com/quote/AVES/",
+        "IB01.L": "https://finance.yahoo.com/quote/IB01.L/",
+        "S&P500": "https://finance.yahoo.com/quote/%5EGSPC/",
+        TWII: "https://tw.stock.yahoo.com/quote/%5ETWII",
+        "009816.TW": "https://tw.stock.yahoo.com/quote/009816.TW",
+        "XAU/USD": "https://finance.yahoo.com/quote/GC%3DF/",
+        "BTC/USD": "https://finance.yahoo.com/quote/BTC-USD/",
+        "ETH/USD": "https://finance.yahoo.com/quote/ETH-USD/",
+        "USD/TWD": "https://finance.yahoo.com/quote/TWD%3DX/",
+    };
+    assert.deepStrictEqual(Object.fromEntries(core.QUOTE_DEFS.map((def) => [def.symbol, core.quoteUrl(def)])), urls);
+    assert.equal(core.quoteUrl({ source: "kraken", code: "XBTUSD" }), null);
+});
+
+test("折線資料：優先使用即時資料，跳過缺值與非數字，最後補上最新價", () => {
+    const yahooCache = { "VWRA.L": yahooPayload(80, 81, [82, 79]) };
+    const live = yahooPayload("100", "97", [98, null, "99.5", false, " ", "錯誤", "Infinity"]);
+    const series = (payload) => core.chartSeries(YAHOO_DEF, { yahoo: { "VWRA.L": payload }, yahooCache });
+    assert.deepStrictEqual(series(live), { points: [98, 99.5, 100], baseline: 97 });
+    assert.deepStrictEqual(series(yahooPayload(null, 97, [90, 91])), { points: [82, 79, 80], baseline: 81 });
+    assert.deepStrictEqual(series(yahooPayload(100, null, [99])), { points: [99, 100], baseline: null });
+    assert.equal(series(yahooPayload(100, 97, [null])), null, "即時資料可用但點數不足時不混用快取");
+    assert.equal(core.chartSeries(YAHOO_DEF, { yahoo: { "VWRA.L": "429" } }), null);
+});
+
+test("折線資料：台股取 Yahoo 備援代碼，加密幣取 Yahoo 主代碼", () => {
+    const yahoo = {
+        "^TWII": yahooPayload(102, 100, [101]),
+        "009816.TW": yahooPayload(14, 12, [13]),
+        "BTC-USD": yahooPayload(22, 20, [21]),
+    };
+    assert.deepStrictEqual(core.chartSeries(TWII_DEF, { yahoo }), { points: [101, 102], baseline: 100 });
+    assert.deepStrictEqual(core.chartSeries(STOCK_DEF, { yahoo }), { points: [13, 14], baseline: 12 });
+    assert.deepStrictEqual(core.chartSeries(BTC_DEF, { yahoo }), { points: [21, 22], baseline: 20 });
+    assert.equal(core.chartSeries({ source: "kraken", code: "BTC-USD" }, { yahoo }), null);
+});
+
 test("Python 對拍：Yahoo 即時、缺日 K、digits 與小額三位小數", () => {
     const cases = [
         [YAHOO_DEF, yahooPayload(189.92, 187.42)],
@@ -231,12 +273,13 @@ test("Python 對拍：高精度運算、科學記號、千分位與超出 Decima
     compare([YAHOO_DEF], { yahoo: { "VWRA.L": '{"chart":{"result":[{"meta":{"regularMarketPrice":9007199254740993,"chartPreviousClose":9007199254740992}}]}}' } });
 });
 
-test("請求構造：每一筆 URL、method、header、body 與 bash curl 參數相符", () => {
+test("請求構造：逐筆比對 bash curl 參數，唯一差異是 Yahoo 的 interval 改為 5m", () => {
     const bash = original.slice(original.indexOf("const liveScript = `"), original.indexOf("const liveCommand = `"));
     const ua = bash.match(/BROWSER_USER_AGENT="([^"]+)"/)[1];
     const timeoutPairs = [...bash.matchAll(/--connect-timeout (\d+) --max-time (\d+)/g)];
     assert.equal(timeoutPairs.length, 5);
     const yahooURL = bash.match(/fetch_url "(https:\/\/[^"\n]+)"/)[1];
+    assert.ok(yahooURL.endsWith("$encoded?interval=1d&range=1d"));
     const krakenURL = bash.match(/"(https:\/\/api\.kraken[^"\n]+)"/)[1];
     const twseURLs = [...bash.matchAll(/"(https:\/\/mis\.twse[^"\n]+)"/g)].map((match) => match[1]);
     const taifexURL = bash.match(/"(https:\/\/mis\.taifex[^"\n]+)"/)[1];
@@ -255,7 +298,7 @@ test("請求構造：每一筆 URL、method、header、body 與 bash curl 參數
         let headers = {};
         let body = null;
         if (spec.source === "yahoo") {
-            url = yahooURL.replace("$encoded", encodeURIComponent(spec.code));
+            url = yahooURL.replace("$encoded", encodeURIComponent(spec.code)).replace("interval=1d", "interval=5m");
             headers = { "User-Agent": ua };
         } else if (spec.source === "kraken") url = krakenURL.replace("$1", spec.code);
         else if (spec.source === "taifex") {
@@ -293,14 +336,14 @@ function makeRuntime({ family = "medium", parameter = "", runsInWidget = true, f
     const requests = [];
     const timers = [];
     const events = [];
-    const state = { completed: 0, preview: 0, active: 0, peak: 0 };
+    const state = { completed: 0, preview: 0, active: 0, peak: 0, centered: new WeakSet() };
     const writableText = ["font", "textColor", "lineLimit", "minimumScaleFactor"];
-    const stackWritable = ["size", "spacing", "backgroundColor"];
+    const stackWritable = ["size", "spacing", "backgroundColor", "backgroundImage", "url"];
     const widgetWritable = ["backgroundGradient", "refreshAfterDate"];
     class Stack {
         constructor(widget = false) {
             this.children = [];
-            const api = strictAPI(this, widget ? [...stackWritable, ...widgetWritable] : stackWritable);
+            const api = strictAPI(this, widget ? widgetWritable : stackWritable);
             return api;
         }
         addStack() { const child = new Stack(); this.children.push(child); return child; }
@@ -314,6 +357,7 @@ function makeRuntime({ family = "medium", parameter = "", runsInWidget = true, f
         addSpacer(length) { this.children.push({ spacer: length }); }
         layoutHorizontally() {}
         layoutVertically() {}
+        centerAlignContent() { state.centered.add(this); }
     }
     class ListWidget extends Stack {
         constructor() { super(true); widgets.push(this); }
@@ -360,9 +404,38 @@ function makeRuntime({ family = "medium", parameter = "", runsInWidget = true, f
             return timer;
         },
     };
+    class Path {
+        constructor() {
+            this.segments = [];
+            return strictAPI(this, []);
+        }
+        move(point) { this.segments.push(["起點", point.x, point.y]); }
+        addLine(point) { this.segments.push(["線段", point.x, point.y]); }
+        closeSubpath() { this.segments.push(["封閉"]); }
+    }
+    class DrawContext {
+        constructor() {
+            const layers = [];
+            let path, fill, stroke, width;
+            return strictAPI({
+                addPath(value) { assert.ok(value instanceof Path); path = value; },
+                setFillColor(color) { fill = color; },
+                setStrokeColor(color) { stroke = color; },
+                setLineWidth(value) { width = value; },
+                fillPath() { layers.push({ segments: path.segments, color: fill }); },
+                strokePath() { layers.push({ segments: path.segments, color: stroke, width }); },
+                getImage() {
+                    assert.equal(this.opaque, false);
+                    assert.equal(this.respectScreenScale, true);
+                    return strictAPI({ size: this.size, layers }, []);
+                },
+            }, ["size", "opaque", "respectScreenScale"]);
+        }
+    }
     const context = vm.createContext({
+        DrawContext, Path,
         module: { exports: {} }, Date, ListWidget, Request, FileManager: { local: () => fm }, Timer,
-        Color: class { constructor(hex, alpha = 1) { this.hex = hex; this.alpha = alpha; } },
+        Color: class { constructor(hex, alpha = 1) { return strictAPI({ hex, alpha }, []); } },
         Font: { systemFont: (size) => ({ size }), semiboldSystemFont: (size) => ({ size }) },
         LinearGradient: class { constructor() { return strictAPI({}, ["colors", "locations", "startPoint", "endPoint"]); } },
         Point: class { constructor(x, y) { this.x = x; this.y = y; } },
@@ -379,12 +452,46 @@ function makeRuntime({ family = "medium", parameter = "", runsInWidget = true, f
 }
 
 function fixtureResponder(request) {
-    if (request.url.includes("query1.finance")) return yahooPayload(100, 99);
+    if (request.url.includes("query1.finance")) return yahooPayload(100, 99, [99, 101, 98]);
     if (request.url.includes("api.kraken")) return krakenPayload("81450.10000", "81500.90000");
     if (request.url.includes("mis.taifex")) return taifexNightPayload("20261002");
     if (request.url.includes("tse_t00")) return twseIndexPayload("20261002");
     return JSON.stringify({ msgArray: [{ c: "009816", z: "-", trade: { z: "13.05" }, y: "13.5" }] });
 }
+
+test("背景折線：基準價納入範圍，等距連線、填色與虛線分層，平盤置中", () => {
+    const { api, context } = makeRuntime();
+    const color = new context.Color("3ddc69");
+    const image = api.drawChart({ points: [10, 12, 11], baseline: 8 }, color, 150, 42);
+    const [area, guide, line] = image.layers;
+    assert.deepStrictEqual(line.segments, [["起點", 0, 21], ["線段", 75, 2], ["線段", 150, 11.5]]);
+    assert.deepStrictEqual(area.segments, [...line.segments, ["線段", 150, 42], ["線段", 0, 42], ["封閉"]]);
+    assert.deepStrictEqual(guide.segments.slice(0, 3), [["起點", 0, 40], ["線段", 3, 40], ["起點", 6, 40]]);
+    assert.deepStrictEqual(image.layers.map((layer) => layer.color.alpha), [0.12, 0.2, 0.5]);
+    assert.equal(line.width, 1.2);
+    const flat = api.drawChart({ points: [5, 5], baseline: null }, color, 150, 22);
+    assert.equal(flat.layers.length, 2);
+    assert.deepStrictEqual(flat.layers[1].segments, [["起點", 0, 11], ["線段", 150, 11]]);
+});
+
+function quoteCells(widget) {
+    const grid = widget.children[0];
+    // 排除彈性間距後，報價列與分隔線交錯排列。
+    return grid.children.filter((child) => child.children)
+        .filter((_, index) => index % 2 === 0)
+        .flatMap((row) => row.children);
+}
+
+test("背景折線：夜盤、佔位與缺少序列的報價不畫圖", () => {
+    const { api } = makeRuntime();
+    const charts = { TWII: { points: [10, 11], baseline: 9 } };
+    const cell = (quote, data) => quoteCells(api.createWidget(JSON.stringify([quote]), "large", "", "", DAY_NOW, data))[0];
+    assert.ok(cell(SPOT_QUOTE, charts).backgroundImage);
+    assert.equal(cell(NIGHT_QUOTE, charts).backgroundImage, undefined);
+    assert.equal(cell({ ...SPOT_QUOTE, price: "--" }, charts).backgroundImage, undefined);
+    assert.equal(cell({ ...SPOT_QUOTE, price: "--" }, charts).url, undefined);
+    assert.equal(cell(SPOT_QUOTE).backgroundImage, undefined);
+});
 
 test("UI 冒煙：small／medium／large 完整 main、欄位、顏色、時間與並行抓取", async () => {
     for (const family of ["small", "medium", "large"]) {
@@ -396,12 +503,14 @@ test("UI 冒煙：small／medium／large 完整 main、欄位、顏色、時間�
             assert.equal(runtime.state.peak, 17, "所有請求必須同時開始");
             assert.equal(runtime.state.widget, result.widget);
             assert.equal(result.widget.refreshAfterDate.getTime(), NIGHT_NOW.getTime() + 900000);
-            assert.ok(runtime.files.has("/documents/stock-widget/final.json"));
+            assert.equal(runtime.files.get("/documents/stock-widget/final.json"), result.output);
+            assert.deepStrictEqual(Object.keys(JSON.parse(result.output)).sort(), ["quotes", "updatedAt"]);
             assert.ok(runtime.files.has("/documents/stock-widget/yahoo-_TWII.txt"));
             assert.ok(runtime.files.has("/documents/stock-widget/yahoo-TWD_X.txt"));
             assert.equal(runtime.files.get("/documents/stock-widget/last-success.txt"), NIGHT_NOW.toISOString());
             const shown = runtime.texts.map((element) => element.text);
             assert.ok(shown.includes("更新於 21:00"));
+            assert.equal(core.SCRIPT_VERSION, "v6");
             assert.ok(shown.includes(core.SCRIPT_VERSION), "左下角要顯示版本，才分得出手機上跑的是哪一版");
             assert.equal(shown.includes("VALU.L"), family !== "small" || parameter === "left");
             assert.equal(shown.includes("USD/TWD"), family !== "small" || parameter !== "left");
@@ -414,6 +523,45 @@ test("UI 冒煙：small／medium／large 完整 main、欄位、顏色、時間�
             const stacks = [];
             const walk = (node) => { if (node.children) { stacks.push(node); node.children.forEach(walk); } };
             walk(result.widget);
+            if (family === "small") assert.ok(stacks.every((stack) => stack.url === undefined));
+            const cells = quoteCells(result.widget);
+            const quotes = JSON.parse(result.output).quotes;
+            assert.equal(cells.length, family === "small" ? 6 : 12);
+            for (const cell of cells) {
+                const symbol = cell.children[0].children[1].text;
+                const def = core.QUOTE_DEFS.find((def) => def.symbol === symbol || def.nightSymbol === symbol);
+                assert.ok(def, symbol);
+                assert.equal(cell.url, family === "small" ? undefined : core.quoteUrl(def), symbol);
+                const quote = quotes.find((quote) => quote.symbol === symbol);
+                assert.deepStrictEqual(Object.keys(quote).sort(), ["change", "changePct", "direction", "price", "symbol"]);
+                if (symbol === def.nightSymbol) {
+                    assert.equal(cell.backgroundImage, undefined);
+                } else {
+                    const image = cell.backgroundImage;
+                    assert.ok(image, symbol);
+                    assert.equal(image.size.width, 150);
+                    assert.equal(image.size.height, family === "large" ? 42 : 22);
+                    assert.equal(image.layers.at(-1).segments.length, 4);
+                    assert.ok(image.layers.every((layer) => layer.color.hex === (quote.direction === "up" ? "3ddc69" : "ff513f")));
+                }
+                const arrow = quote.direction === "up" ? "▲" : "▼";
+                const rows = cell.children.filter((child) => child.children);
+                assert.equal(rows.length, 2);
+                const [label, prices] = rows;
+                const contents = (row) => row.children.map((child) => child.text ?? child.spacer);
+                if (family === "large") {
+                    assert.equal(cell.size.height, 42);
+                    assert.equal(cell.children[1].spacer, null);
+                    assert.ok(runtime.state.centered.has(label));
+                    assert.deepStrictEqual(contents(label), [arrow, symbol, null, quote.changePct]);
+                    assert.deepStrictEqual(contents(prices), [quote.price, null, quote.change]);
+                    assert.equal(label.children[1].font.size, 14);
+                    assert.equal(label.children[3].font.size, 12);
+                } else {
+                    assert.deepStrictEqual(contents(label), [arrow, symbol]);
+                    assert.deepStrictEqual(contents(prices), [quote.price, null, quote.changePct]);
+                }
+            }
             assert.ok(stacks.every((stack) => !stack.size || stack.size.width === 0), "欄寬不得寫死，要讓 iOS 依 widget 寬度平分");
             const grid = result.widget.children.find((child) => child.children);
             assert.equal(grid.children.some((child) => child.spacer === null), family === "large", "只有 large 用彈性列距撐滿高度");
@@ -430,6 +578,31 @@ test("UI 冒煙：small／medium／large 完整 main、欄位、顏色、時間�
             assert.ok(runtime.timers.every((timer) => timer.invalidated));
         }
     }
+});
+
+test("UI 冒煙：日盤 TWII 與其餘 11 格都有報價頁與背景圖", async () => {
+    for (const family of ["large", "medium"]) {
+        const { api } = makeRuntime({ family, responder: fixtureResponder });
+        const { widget } = await api.main(DAY_NOW);
+        const cells = quoteCells(widget);
+        assert.equal(cells.length, 12);
+        assert.ok(cells.every((cell) => cell.url && cell.backgroundImage));
+        const twii = cells.find((cell) => cell.children[0].children[1].text === "TWII");
+        assert.equal(twii.url, "https://tw.stock.yahoo.com/quote/%5ETWII");
+    }
+});
+
+test("背景折線：繪圖失敗只略過背景，報價、網址與版面照常顯示", async () => {
+    // 實機的 DrawContext 若與文件不符而丟例外，不能讓整片掉進 main 的 catch 變成全部 `--`。
+    const runtime = makeRuntime({ family: "large", responder: fixtureResponder });
+    runtime.context.DrawContext = class { constructor() { throw new Error("繪圖失敗"); } };
+    const { widget, output } = await runtime.api.main(DAY_NOW);
+    assert.equal(runtime.state.completed, 1);
+    const cells = quoteCells(widget);
+    assert.equal(cells.length, 12);
+    assert.ok(cells.every((cell) => cell.url && cell.backgroundImage === undefined));
+    assert.ok(runtime.texts.some((element) => element.text === "+1.00"));
+    assert.equal(JSON.parse(output).quotes.filter((quote) => quote.price === "--").length, 0);
 });
 
 test("UI 冒煙：App 手動執行強制 large 預覽，空 output 顯示佔位", async () => {

@@ -3,7 +3,7 @@
 const COLUMN_SIZE = 6;
 const REFRESH_INTERVAL = 900000;
 // 顯示在 widget 左下角。改版面或行為就遞增：手機上跑的是不是新版，看截圖就分得出來。
-const SCRIPT_VERSION = "v5";
+const SCRIPT_VERSION = "v6";
 const QUOTE_DEFS = [
     { symbol: "VALU.L", source: "yahoo", code: "VALU.L" },
     { symbol: "USSC.L", source: "yahoo", code: "USSC.L" },
@@ -27,6 +27,20 @@ function sourceCodes(defs = QUOTE_DEFS) {
     }, {});
 }
 
+function yahooCode(def) {
+    if (def.source === "yahoo") return def.code;
+    return def.fallback?.source === "yahoo" ? def.fallback.code : null;
+}
+
+function quoteUrl(def) {
+    const code = yahooCode(def);
+    if (!code) return null;
+    const encoded = encodeURIComponent(code);
+    return def.source === "twse_index" || def.source === "twse_stock"
+        ? `https://tw.stock.yahoo.com/quote/${encoded}`
+        : `https://finance.yahoo.com/quote/${encoded}/`;
+}
+
 function buildRequests(defs = QUOTE_DEFS) {
     const groups = sourceCodes(defs);
     const requests = [];
@@ -35,7 +49,7 @@ function buildRequests(defs = QUOTE_DEFS) {
         connectTimeout: 3, timeout: 6, followRedirects: false, ...options,
     });
     for (const code of groups.yahoo || []) {
-        add("yahoo", code, `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(code)}?interval=1d&range=1d`, {
+        add("yahoo", code, `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(code)}?interval=5m&range=1d`, {
             headers: { "User-Agent": "Mozilla/5.0" }, followRedirects: true,
         });
     }
@@ -209,6 +223,26 @@ function parseYahoo(def, payload, cachedPayload = "") {
     const chosen = isYahooPayloadUsable(payload) ? payload : isYahooPayloadUsable(cachedPayload) ? cachedPayload : payload || cachedPayload;
     const meta = yahooResult(chosen)?.meta;
     return fromPrices(def, meta?.regularMarketPrice, meta?.chartPreviousClose);
+}
+
+function chartNumber(value) {
+    if (typeof value === "string" && value.trim()) value = Number(value);
+    return Number.isFinite(value) ? value : null;
+}
+
+function chartSeries(def, input) {
+    const code = yahooCode(def);
+    if (!code) return null;
+    const payload = [input.yahoo?.[code], input.yahooCache?.[code]].find(isYahooPayloadUsable);
+    if (!payload) return null;
+    const { meta, indicators } = yahooResult(payload);
+    const closes = indicators?.quote?.[0]?.close;
+    if (!Array.isArray(closes)) return null;
+    const points = closes.map(chartNumber).filter(Number.isFinite);
+    const price = chartNumber(meta.regularMarketPrice);
+    if (price !== null) points.push(price);
+    if (points.length < 2) return null;
+    return { points, baseline: chartNumber(meta.chartPreviousClose) };
 }
 
 function parseKraken(def, payload) {
@@ -424,32 +458,99 @@ function addText(stack, text, size, color, regular = false) {
     return element;
 }
 
-function addQuoteCell(row, quote, large, symbolSize, numberSize) {
+function drawChart(series, color, width, height) {
+    const context = new DrawContext();
+    context.size = new Size(width, height);
+    context.opaque = false;
+    context.respectScreenScale = true;
+
+    const { points, baseline } = series;
+    const range = baseline === null ? points : [...points, baseline];
+    let low = Math.min(...range);
+    let high = Math.max(...range);
+    if (low === high) {
+        low -= 1;
+        high += 1;
+    }
+    const y = (value) => 2 + (high - value) / (high - low) * (height - 4);
+    const line = new Path();
+    const area = new Path();
+    points.forEach((value, index) => {
+        const point = new Point(width * index / (points.length - 1), y(value));
+        if (index === 0) {
+            line.move(point);
+            area.move(point);
+        } else {
+            line.addLine(point);
+            area.addLine(point);
+        }
+    });
+    area.addLine(new Point(width, height));
+    area.addLine(new Point(0, height));
+    area.closeSubpath();
+    context.setFillColor(new Color(color.hex, 0.12));
+    context.addPath(area);
+    context.fillPath();
+
+    if (baseline !== null) {
+        const guide = new Path();
+        const level = y(baseline);
+        for (let x = 0; x < width; x += 6) {
+            guide.move(new Point(x, level));
+            guide.addLine(new Point(Math.min(x + 3, width), level));
+        }
+        context.setStrokeColor(new Color(color.hex, 0.2));
+        context.setLineWidth(0.6);
+        context.addPath(guide);
+        context.strokePath();
+    }
+    context.setStrokeColor(new Color(color.hex, 0.5));
+    context.setLineWidth(1.2);
+    context.addPath(line);
+    context.strokePath();
+    return context.getImage();
+}
+
+function addQuoteCell(row, quote, family, symbolSize, numberSize, charts) {
+    const large = family === "large";
     const cell = row.addStack();
     cell.layoutVertically();
-    cell.spacing = large ? 1 : 0;
+    cell.spacing = 0;
+    if (large) cell.size = new Size(0, 42);
     if (!quote) {
         // 兩欄筆數不同時補一格空白，讓欄寬照樣平分。
         cell.addStack().addSpacer(null);
         return;
     }
     const color = new Color(quote.direction === "up" ? "3ddc69" : "ff513f");
+    const def = QUOTE_DEFS.find((def) => def.symbol === quote.symbol || def.nightSymbol === quote.symbol);
+    if (def && !isPlaceholder(quote)) {
+        if (family === "medium" || large) {
+            const url = quoteUrl(def);
+            if (url) cell.url = url;
+        }
+        const series = charts[def.symbol];
+        if (series && quote.symbol !== def.nightSymbol) {
+            // 背景圖只是裝飾：繪圖失敗就不畫，不能讓整片 widget 掉進 main 的 catch 變成全部 `--`。
+            try { cell.backgroundImage = drawChart(series, color, 150, large ? 42 : 22); } catch (_) { /* 略過該格背景 */ }
+        }
+    }
     const label = cell.addStack();
     label.layoutHorizontally();
     label.spacing = 3;
     addText(label, quote.direction === "up" ? "▲" : "▼", numberSize, color);
     addText(label, quote.symbol, symbolSize, new Color("ececec"));
+    if (large) {
+        label.centerAlignContent();
+        label.addSpacer(null);
+        addText(label, quote.changePct, numberSize, color);
+        cell.addSpacer(null);
+    }
     const prices = cell.addStack();
     prices.layoutHorizontally();
     addText(prices, quote.price, numberSize, new Color("ffffff", 0.9));
     prices.addSpacer(null);
-    addText(prices, quote.changePct, numberSize, color);
-    if (large) {
-        const change = cell.addStack();
-        change.layoutHorizontally();
-        change.addSpacer(null);
-        addText(change, quote.change, numberSize, color);
-    }
+    addText(prices, large ? quote.change : quote.changePct, numberSize, color);
 }
 
 function addDivider(grid, count, gap) {
@@ -473,7 +574,7 @@ function addFooter(widget, lastSuccess, size) {
     addText(footer, `更新於 ${successTime(lastSuccess)}`, size, color, true);
 }
 
-function createWidget(output, family, parameter, lastSuccess, now) {
+function createWidget(output, family, parameter, lastSuccess, now, charts = {}) {
     const widget = new ListWidget();
     // 左右 16pt 與 iOS 內建 widget 一致；只留 10pt 時文字會貼到圓角（2026-12-14 實機截圖）。
     widget.setPadding(12, 16, 10, 16);
@@ -513,7 +614,7 @@ function createWidget(output, family, parameter, lastSuccess, now) {
         const row = grid.addStack();
         row.layoutHorizontally();
         row.spacing = columnGap;
-        for (const quotes of columns) addQuoteCell(row, quotes[index], large, symbolSize, numberSize);
+        for (const quotes of columns) addQuoteCell(row, quotes[index], family, symbolSize, numberSize, charts);
     }
     // 最後一列後面也放一個彈性 spacer，底部時間才不會貼著最後一列（列距約 32pt、底部只剩 10pt）。
     if (large) grid.addSpacer(null);
@@ -525,6 +626,10 @@ function createWidget(output, family, parameter, lastSuccess, now) {
 async function main(now = new Date()) {
     const store = openStore();
     const input = await collect(store);
+    const charts = {};
+    for (const def of QUOTE_DEFS) {
+        try { charts[def.symbol] = chartSeries(def, input); } catch (_) { /* 序列異常只略過該格背景 */ }
+    }
     const result = normalize(input, now);
     if (result.writeFinal) store.write("final.json", result.output);
     let lastSuccess = store.read("last-success.txt");
@@ -534,7 +639,7 @@ async function main(now = new Date()) {
     }
     // App 內手動執行時預覽 large，與主畫面實際使用的尺寸一致。
     const family = config.runsInWidget ? config.widgetFamily || "medium" : "large";
-    const widget = createWidget(result.output, family, args.widgetParameter, lastSuccess, now);
+    const widget = createWidget(result.output, family, args.widgetParameter, lastSuccess, now, charts);
     Script.setWidget(widget);
     if (!config.runsInWidget) await widget.presentLarge();
     Script.complete();
@@ -543,10 +648,11 @@ async function main(now = new Date()) {
 
 module.exports = {
     QUOTE_DEFS, COLUMN_SIZE, REFRESH_INTERVAL, SCRIPT_VERSION, LIVE_PLACEHOLDER_QUOTES, sourceCodes, buildRequests,
+    yahooCode, quoteUrl, chartNumber, chartSeries,
     decimal, formatNum, formatChange, formatPct, buildQuote, loadJSON, isYahooPayloadUsable,
     shouldCacheYahoo, parseYahoo, parseKraken, findTwseEntry, parseTwseStock, findTaifexNearMonth,
     taipeiParts, isTwseDayHours, parseTaifexNight, parseTwseIndex, normalize, cacheKey,
-    displayData, selectColumns, successTime, fetchRequest, collect, createWidget, main,
+    displayData, selectColumns, successTime, fetchRequest, collect, drawChart, createWidget, main,
 };
 
 if (typeof ListWidget !== "undefined") {
