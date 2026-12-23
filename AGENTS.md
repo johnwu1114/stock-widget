@@ -6,7 +6,7 @@ Codex 與 Claude Code 都直接讀本檔（2026-12-23 實測：Claude Code 2.1.3
 
 這是實際生效中的 Übersicht widgets 目錄（`~/Library/Application Support/Übersicht/widgets`）。Übersicht 會把此處的任何 `.jsx` 檔案當作桌面 widget 載入，存檔即熱重載，**沒有 build 步驟**。每個 widget 檔需要 export：`command`（每次 refresh 執行的 shell 指令）、`refreshFrequency`（毫秒）、`render({output})`、以及 `className`（Emotion CSS 字串）。
 
-`GettingStarted.jsx` 是 Übersicht 內建的範例，可忽略。真正的 widget 是 `stock-widget/`。
+目前唯一的 widget 是 `stock-widget/`。
 
 另有同一套邏輯的 iPhone 版：[scriptable/src/stock-widget.js](scriptable/src/stock-widget.js)，見下方「Scriptable 版（iPhone）」。
 
