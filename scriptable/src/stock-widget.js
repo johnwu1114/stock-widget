@@ -3,7 +3,7 @@
 const COLUMN_SIZE = 6;
 const REFRESH_INTERVAL = 900000;
 // 顯示在 widget 左下角。改版面或行為就遞增：手機上跑的是不是新版，看截圖就分得出來。
-const SCRIPT_VERSION = "v6";
+const SCRIPT_VERSION = "v7";
 const QUOTE_DEFS = [
     { symbol: "VALU.L", source: "yahoo", code: "VALU.L" },
     { symbol: "USSC.L", source: "yahoo", code: "USSC.L" },
@@ -458,6 +458,13 @@ function addText(stack, text, size, color, regular = false) {
     return element;
 }
 
+const LABEL_GAP = 3;
+
+// SF Pro semibold 的 ▲／▼ 寬約 0.775em（macOS 實測 12pt 為 9.3pt）；框取 0.8em 無條件進位，字不會被縮。
+function arrowBoxWidth(fontSize) {
+    return Math.ceil(fontSize * 0.8);
+}
+
 function drawChart(series, color, width, height) {
     const context = new DrawContext();
     context.size = new Size(width, height);
@@ -535,22 +542,30 @@ function addQuoteCell(row, quote, family, symbolSize, numberSize, charts) {
             try { cell.backgroundImage = drawChart(series, color, 150, large ? 42 : 22); } catch (_) { /* 略過該格背景 */ }
         }
     }
+    // 兩行文字緊貼、在格內垂直置中，與桌面版相同（v6 把第二行推到格底，2026-12-23 實機截圖）。
+    if (large) cell.addSpacer(null);
     const label = cell.addStack();
     label.layoutHorizontally();
-    label.spacing = 3;
-    addText(label, quote.direction === "up" ? "▲" : "▼", numberSize, color);
+    label.centerAlignContent();
+    label.spacing = LABEL_GAP;
+    // 三角形放進固定寬度的框，第二行再留同寬，價格才會對齊代號而不是三角形。
+    const arrowWidth = arrowBoxWidth(symbolSize);
+    const arrow = label.addStack();
+    arrow.size = new Size(arrowWidth, 0);
+    addText(arrow, quote.direction === "up" ? "▲" : "▼", symbolSize, color);
     addText(label, quote.symbol, symbolSize, new Color("ececec"));
     if (large) {
-        label.centerAlignContent();
         label.addSpacer(null);
         addText(label, quote.changePct, numberSize, color);
-        cell.addSpacer(null);
+        cell.addSpacer(2);
     }
     const prices = cell.addStack();
     prices.layoutHorizontally();
+    prices.addSpacer(arrowWidth + LABEL_GAP);
     addText(prices, quote.price, numberSize, new Color("ffffff", 0.9));
     prices.addSpacer(null);
     addText(prices, large ? quote.change : quote.changePct, numberSize, color);
+    if (large) cell.addSpacer(null);
 }
 
 function addDivider(grid, count, gap) {

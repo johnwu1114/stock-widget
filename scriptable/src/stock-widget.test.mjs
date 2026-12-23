@@ -482,6 +482,9 @@ function quoteCells(widget) {
         .flatMap((row) => row.children);
 }
 
+// 每格第 1 個子 stack 是代號列，代號列的第 1 個元素是三角形的固定寬度框。
+const symbolOf = (cell) => cell.children.find((child) => child.children).children[1].text;
+
 test("背景折線：夜盤、佔位與缺少序列的報價不畫圖", () => {
     const { api } = makeRuntime();
     const charts = { TWII: { points: [10, 11], baseline: 9 } };
@@ -510,7 +513,7 @@ test("UI 冒煙：small／medium／large 完整 main、欄位、顏色、時間�
             assert.equal(runtime.files.get("/documents/stock-widget/last-success.txt"), NIGHT_NOW.toISOString());
             const shown = runtime.texts.map((element) => element.text);
             assert.ok(shown.includes("更新於 21:00"));
-            assert.equal(core.SCRIPT_VERSION, "v6");
+            assert.equal(core.SCRIPT_VERSION, "v7");
             assert.ok(shown.includes(core.SCRIPT_VERSION), "左下角要顯示版本，才分得出手機上跑的是哪一版");
             assert.equal(shown.includes("VALU.L"), family !== "small" || parameter === "left");
             assert.equal(shown.includes("USD/TWD"), family !== "small" || parameter !== "left");
@@ -528,7 +531,7 @@ test("UI 冒煙：small／medium／large 完整 main、欄位、顏色、時間�
             const quotes = JSON.parse(result.output).quotes;
             assert.equal(cells.length, family === "small" ? 6 : 12);
             for (const cell of cells) {
-                const symbol = cell.children[0].children[1].text;
+                const symbol = symbolOf(cell);
                 const def = core.QUOTE_DEFS.find((def) => def.symbol === symbol || def.nightSymbol === symbol);
                 assert.ok(def, symbol);
                 assert.equal(cell.url, family === "small" ? undefined : core.quoteUrl(def), symbol);
@@ -548,21 +551,32 @@ test("UI 冒煙：small／medium／large 完整 main、欄位、顏色、時間�
                 const rows = cell.children.filter((child) => child.children);
                 assert.equal(rows.length, 2);
                 const [label, prices] = rows;
-                const contents = (row) => row.children.map((child) => child.text ?? child.spacer);
+                const contents = (row) => row.children.map((child) => child.children ? `框:${child.children.map((item) => item.text).join("")}` : child.text ?? child.spacer);
+                // 2026-12-23 v6 實機：第二行被彈性 spacer 推到格底、價格對齊三角形而非代號；桌面版是兩行緊貼、價格對齊代號。
+                const symbolSize = family === "large" ? 14 : 9.5;
+                const arrowBox = label.children[0];
+                assert.ok(runtime.state.centered.has(label));
+                assert.equal(label.spacing, 3);
+                assert.equal(arrowBox.size.width, Math.ceil(symbolSize * 0.8));
+                assert.equal(arrowBox.size.height, 0);
+                assert.equal(arrowBox.children[0].font.size, symbolSize, "三角形與代號同字級");
+                assert.equal(prices.children[0].spacer, arrowBox.size.width + label.spacing, "價格要對齊代號的起點");
+                assert.equal(label.children[1].font.size, symbolSize);
                 if (family === "large") {
                     assert.equal(cell.size.height, 42);
-                    assert.equal(cell.children[1].spacer, null);
-                    assert.ok(runtime.state.centered.has(label));
-                    assert.deepStrictEqual(contents(label), [arrow, symbol, null, quote.changePct]);
-                    assert.deepStrictEqual(contents(prices), [quote.price, null, quote.change]);
-                    assert.equal(label.children[1].font.size, 14);
+                    assert.deepStrictEqual(cell.children.map((child) => child.children ? "列" : child.spacer), [null, "列", 2, "列", null], "兩行緊貼並在格內垂直置中");
+                    assert.deepStrictEqual(contents(label), [`框:${arrow}`, symbol, null, quote.changePct]);
+                    assert.deepStrictEqual(contents(prices), [15, quote.price, null, quote.change]);
                     assert.equal(label.children[3].font.size, 12);
                 } else {
-                    assert.deepStrictEqual(contents(label), [arrow, symbol]);
-                    assert.deepStrictEqual(contents(prices), [quote.price, null, quote.changePct]);
+                    assert.deepStrictEqual(cell.children.map((child) => child.children ? "列" : child.spacer), ["列", "列"]);
+                    assert.deepStrictEqual(contents(label), [`框:${arrow}`, symbol]);
+                    assert.deepStrictEqual(contents(prices), [11, quote.price, null, quote.changePct]);
                 }
             }
-            assert.ok(stacks.every((stack) => !stack.size || stack.size.width === 0), "欄寬不得寫死，要讓 iOS 依 widget 寬度平分");
+            // 只有三角形的小框可以寫死寬度；欄與格的寬度一律交給 iOS 平分。
+            const isArrowBox = (stack) => stack.children.length === 1 && ["▲", "▼"].includes(stack.children[0].text);
+            assert.ok(stacks.every((stack) => !stack.size || stack.size.width === 0 || isArrowBox(stack)), "欄寬不得寫死，要讓 iOS 依 widget 寬度平分");
             const grid = result.widget.children.find((child) => child.children);
             assert.equal(grid.children.some((child) => child.spacer === null), family === "large", "只有 large 用彈性列距撐滿高度");
             if (family === "large") assert.equal(grid.children.at(-1).spacer, null, "large 最後一列後面要有彈性 spacer，底部時間才不會貼著最後一列");
@@ -587,7 +601,7 @@ test("UI 冒煙：日盤 TWII 與其餘 11 格都有報價頁與背景圖", asyn
         const cells = quoteCells(widget);
         assert.equal(cells.length, 12);
         assert.ok(cells.every((cell) => cell.url && cell.backgroundImage));
-        const twii = cells.find((cell) => cell.children[0].children[1].text === "TWII");
+        const twii = cells.find((cell) => symbolOf(cell) === "TWII");
         assert.equal(twii.url, "https://tw.stock.yahoo.com/quote/%5ETWII");
     }
 });
