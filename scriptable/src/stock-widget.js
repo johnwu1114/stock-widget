@@ -3,7 +3,7 @@
 const COLUMN_SIZE = 6;
 const REFRESH_INTERVAL = 900000;
 // 顯示在 widget 左下角。改版面或行為就遞增：手機上跑的是不是新版，看截圖就分得出來。
-const SCRIPT_VERSION = "v15";
+const SCRIPT_VERSION = "v16";
 const QUOTE_DEFS = [
     { symbol: "VALU.L", source: "yahoo", code: "VALU.L" },
     { symbol: "USSC.L", source: "yahoo", code: "USSC.L" },
@@ -559,7 +559,7 @@ function successTime(iso) {
 
 function addText(stack, text, size, color, regular = false) {
     const element = stack.addText(String(text));
-    element.font = regular ? Font.systemFont(size) : Font.semiboldSystemFont(size);
+    element.font = regular ? Font.systemFont(size) : Font.boldSystemFont(size);
     element.textColor = color;
     element.lineLimit = 1;
     element.minimumScaleFactor = 0.55;
@@ -568,7 +568,7 @@ function addText(stack, text, size, color, regular = false) {
 
 const LABEL_GAP = 3;
 
-// SF Pro semibold 的 ▲／▼ 寬約 0.775em（macOS 實測 12pt 為 9.3pt）；框取 0.8em 無條件進位，字不會被縮。
+// SF Pro bold 的 ▲／▼ 寬約 0.765em（macOS 實測 15pt 為 11.45pt）；框取 0.8em 無條件進位，字不會被縮。
 function arrowBoxWidth(fontSize) {
     return Math.ceil(fontSize * 0.8);
 }
@@ -588,7 +588,7 @@ function drawChart(series, color, width, height) {
         low -= 1;
         high += 1;
     }
-    const top = height * 0.3;
+    const top = height * 0.4;
     const bottom = height - 2;
     const x = (time) => (time - start) / (end - start) * width;
     const y = (value) => top + (high - value) / (high - low) * (bottom - top);
@@ -618,7 +618,7 @@ function drawChart(series, color, width, height) {
             baselineLine.move(new Point(x, level));
             baselineLine.addLine(new Point(Math.min(x + 3, width), level));
         }
-        context.setStrokeColor(new Color("ffffff", 0.6));
+        context.setStrokeColor(new Color(color.hex, 0.6));
         context.setLineWidth(1);
         context.addPath(baselineLine);
         context.strokePath();
@@ -724,8 +724,8 @@ function createWidget(output, family, parameter, lastSuccess, now, charts = {}) 
     const columns = selectColumns(data.quotes, family, parameter);
     const rowCount = Math.max(0, ...columns.map((quotes) => quotes.length));
     const columnGap = columns.length === 2 ? 12 : 0;
-    const symbolSize = large ? 14 : 9.5;
-    const numberSize = large ? 12 : 8;
+    const symbolSize = large ? 15 : 9.5;
+    const numberSize = large ? 13 : 8;
     // 欄寬不寫死：每格都含彈性 spacer，iOS 會把 widget 寬度平分給各欄（寫死 130pt 在寬螢幕右側會空一塊）。
     // 以列為單位排版，左右兩格同列對齊；large 的列距用彈性 spacer 撐滿高度。
     // medium 高度只有約 155pt，彈性 spacer 有最小長度，放進去可能擠爆，所以維持固定列距。

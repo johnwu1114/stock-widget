@@ -497,7 +497,7 @@ function makeRuntime({ family = "medium", parameter = "", runsInWidget = true, f
         DrawContext, Path,
         module: { exports: {} }, Date, ListWidget, Request, FileManager: { local: () => fm }, Timer,
         Color: class { constructor(hex, alpha = 1) { return strictAPI({ hex, alpha }, []); } },
-        Font: { systemFont: (size) => ({ size }), semiboldSystemFont: (size) => ({ size }) },
+        Font: { systemFont: (size) => ({ size, weight: "regular" }), boldSystemFont: (size) => ({ size, weight: "bold" }) },
         LinearGradient: class { constructor() { return strictAPI({}, ["colors", "locations", "startPoint", "endPoint"]); } },
         Point: class { constructor(x, y) { this.x = x; this.y = y; } },
         Size: class { constructor(width, height) { this.width = width; this.height = height; } },
@@ -546,34 +546,34 @@ test("背景折線：依時間連線，填色限於交易時段，沒有昨收�
     const series = { start: 90000, end: 106200, times: [91620, 96480, 102150], points: [8, 12, 9], baseline: null };
     const image = api.drawChart(series, color, 150, 42);
     const [area, line] = image.layers;
-    assert.deepStrictEqual(line.segments, [["起點", 15, 40], ["線段", 60, 12.6], ["線段", 112.5, 33.15]]);
+    assert.deepStrictEqual(line.segments, [["起點", 15, 40], ["線段", 60, 16.8], ["線段", 112.5, 34.2]]);
     assert.deepStrictEqual(area.segments, [...line.segments, ["線段", 112.5, 42], ["線段", 15, 42], ["封閉"]]);
     assert.deepStrictEqual(image.layers.map((layer) => [layer.color.hex, layer.color.alpha]), [["3ddc69", 0.12], ["3ddc69", 0.5]]);
     assert.equal(strokeLayers(image).length, 1);
     assert.equal(line.width, 1.2);
     const flat = api.drawChart({ start: 86400, end: 172800, times: [86400, 172800], points: [5, 5], baseline: null }, color, 150, 22);
     assert.equal(flat.layers.length, 2);
-    assert.deepStrictEqual(flat.layers[1].segments, [["起點", 0, 13.3], ["線段", 150, 13.3]]);
+    assert.deepStrictEqual(flat.layers[1].segments, [["起點", 0, 14.4], ["線段", 150, 14.4]]);
 });
 
-test("背景折線：昨收是白色 0.6、線寬 1、3 on／2 off 的虛線，畫在折線之下，並納入縱軸範圍", () => {
+test("背景折線：漲跌基準是漲跌色 0.6、線寬 1、3 on／2 off 的虛線，畫在折線之下，並納入縱軸範圍", () => {
     const { api, context } = makeRuntime();
     const color = new context.Color("ff513f");
     const series = { start: 90000, end: 106200, times: [91620, 96480, 102150], points: [8, 12, 9], baseline: 13 };
     const image = api.drawChart(series, color, 150, 42);
     assert.deepStrictEqual(image.layers.map((layer) => [layer.color.hex, layer.color.alpha]),
-        [["ff513f", 0.12], ["ffffff", 0.6], ["ff513f", 0.5]]);
-    assert.deepStrictEqual(strokeLayers(image).map((layer) => [layer.color.hex, layer.width]), [["ffffff", 1], ["ff513f", 1.2]]);
+        [["ff513f", 0.12], ["ff513f", 0.6], ["ff513f", 0.5]]);
+    assert.deepStrictEqual(strokeLayers(image).map((layer) => [layer.color.hex, layer.width]), [["ff513f", 1], ["ff513f", 1.2]]);
     const [, guide, line] = image.layers;
-    assert.deepStrictEqual(guide.segments.slice(0, 4), [["起點", 0, 12.6], ["線段", 3, 12.6], ["起點", 5, 12.6], ["線段", 8, 12.6]]);
-    assert.deepStrictEqual(guide.segments.at(-1), ["線段", 148, 12.6]);
+    assert.deepStrictEqual(guide.segments.slice(0, 4), [["起點", 0, 16.8], ["線段", 3, 16.8], ["起點", 5, 16.8], ["線段", 8, 16.8]]);
+    assert.deepStrictEqual(guide.segments.at(-1), ["線段", 148, 16.8]);
     assert.equal(guide.segments.length, 60);
-    assert.deepStrictEqual(line.segments, [["起點", 15, 40], ["線段", 60, 18.08], ["線段", 112.5, 34.52]]);
+    assert.deepStrictEqual(line.segments, [["起點", 15, 40], ["線段", 60, 21.44], ["線段", 112.5, 35.36]]);
     const inside = api.drawChart({ ...series, baseline: 9 }, color, 150, 42);
-    assert.deepStrictEqual(inside.layers[1].segments[0], ["起點", 0, 33.15]);
+    assert.deepStrictEqual(inside.layers[1].segments[0], ["起點", 0, 34.2]);
     const below = api.drawChart({ ...series, baseline: 4 }, color, 150, 22);
     assert.deepStrictEqual(below.layers[1].segments[0], ["起點", 0, 20]);
-    assert.deepStrictEqual(below.layers[2].segments, [["起點", 15, 13.3], ["線段", 60, 6.6], ["線段", 112.5, 11.625]]);
+    assert.deepStrictEqual(below.layers[2].segments, [["起點", 15, 14.4], ["線段", 60, 8.8], ["線段", 112.5, 13]]);
 });
 
 function quoteCells(widget) {
@@ -661,7 +661,7 @@ test("UI 冒煙：small／medium／large 完整 main、欄位、顏色、時間�
             assert.equal(runtime.files.get("/documents/stock-widget/last-success.txt"), NIGHT_NOW.toISOString());
             const shown = runtime.texts.map((element) => element.text);
             assert.ok(shown.includes("更新於 21:00"));
-            assert.equal(core.SCRIPT_VERSION, "v15");
+            assert.equal(core.SCRIPT_VERSION, "v16");
             assert.ok(shown.includes(core.SCRIPT_VERSION), "左下角要顯示版本，才分得出手機上跑的是哪一版");
             assert.equal(shown.includes("VALU.L"), family !== "small" || parameter === "left");
             assert.equal(shown.includes("USD/TWD"), family !== "small" || parameter !== "left");
@@ -691,14 +691,19 @@ test("UI 冒煙：small／medium／large 完整 main、欄位、顏色、時間�
                 assert.equal(image.size.height, family === "large" ? 42 : 22);
                 assert.equal(image.layers.at(-1).segments.length, symbol === def.nightSymbol ? 3 : 4);
                 const tone = quote.direction === "up" ? "3ddc69" : "ff513f";
-                assert.deepStrictEqual(image.layers.map((layer) => layer.color.hex), [tone, "ffffff", tone], symbol);
+                assert.deepStrictEqual(image.layers.map((layer) => [layer.color.hex, layer.color.alpha]), [[tone, 0.12], [tone, 0.6], [tone, 0.5]], symbol);
                 const arrow = quote.direction === "up" ? "▲" : "▼";
                 const rows = cell.children.filter((child) => child.children);
                 assert.equal(rows.length, 2);
                 const [label, prices] = rows;
+                // 虛線與漲跌數字同色：逐格比對，不能只靠三角形有顏色就通過。
+                const deltas = family === "large" ? [label.children[3], prices.children[3]] : [prices.children[3]];
+                assert.deepStrictEqual(deltas.map((text) => text.text), family === "large" ? [quote.changePct, quote.change] : [quote.changePct], symbol);
+                for (const text of deltas) assert.equal(text.textColor.hex, image.layers[1].color.hex, `${symbol} ${text.text}`);
                 const contents = (row) => row.children.map((child) => child.children ? `框:${child.children.map((item) => item.text).join("")}` : child.text ?? child.spacer);
                 // 2026-12-23 v6 實機：第二行被彈性 spacer 推到格底、價格對齊三角形而非代號；桌面版是兩行緊貼、價格對齊代號。
-                const symbolSize = family === "large" ? 14 : 9.5;
+                const symbolSize = family === "large" ? 15 : 9.5;
+                const numberSize = family === "large" ? 13 : 8;
                 const arrowBox = label.children[0];
                 assert.ok(runtime.state.centered.has(label));
                 assert.equal(label.spacing, 3);
@@ -707,12 +712,15 @@ test("UI 冒煙：small／medium／large 完整 main、欄位、顏色、時間�
                 assert.equal(arrowBox.children[0].font.size, symbolSize, "三角形與代號同字級");
                 assert.equal(prices.children[0].spacer, arrowBox.size.width + label.spacing, "價格要對齊代號的起點");
                 assert.equal(label.children[1].font.size, symbolSize);
+                // 2026-12-23 使用者要求手機字改粗體、加大；報價格內的字全部用 bold。
+                for (const text of [...label.children, ...prices.children].flatMap((child) => child.children || [child]).filter((child) => child.text !== undefined)) {
+                    assert.deepStrictEqual(text.font, { size: ["▲", "▼", symbol].includes(text.text) ? symbolSize : numberSize, weight: "bold" }, `${symbol} ${text.text}`);
+                }
                 if (family === "large") {
                     assert.equal(cell.size.height, 42);
                     assert.deepStrictEqual(cell.children.map((child) => child.children ? "列" : child.spacer), [null, "列", 2, "列", null], "兩行緊貼並在格內垂直置中");
                     assert.deepStrictEqual(contents(label), [`框:${arrow}`, symbol, null, quote.changePct]);
                     assert.deepStrictEqual(contents(prices), [15, quote.price, null, quote.change]);
-                    assert.equal(label.children[3].font.size, 12);
                 } else {
                     assert.deepStrictEqual(cell.children.map((child) => child.children ? "列" : child.spacer), ["列", "列"]);
                     assert.deepStrictEqual(contents(label), [`框:${arrow}`, symbol]);

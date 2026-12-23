@@ -772,7 +772,7 @@ function chartGeometry(series) {
     }
     const width = 150;
     const height = 42;
-    const top = height * 0.3;
+    const top = height * 0.4;
     const bottom = height - 2;
     const x = (time) => (time - start) / (end - start) * width;
     const y = (value) => top + (high - value) / (high - low) * (bottom - top);
@@ -783,7 +783,7 @@ function chartGeometry(series) {
 
 // 樣式放在純函式區，讓 Node 測試不必解析 JSX。
 const BASELINE_STYLE = {
-    stroke: "#ffffff",
+    stroke: "currentColor",
     strokeOpacity: "0.6",
     strokeWidth: "1",
     strokeDasharray: "3 2",

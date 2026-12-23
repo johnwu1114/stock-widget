@@ -66,13 +66,13 @@ test("SVG 依時間連線，填色限於交易時段，平盤置中，昨收缺�
     const geometry = (series) => structuredClone(chartGeometry(series));
     const series = { start: 90000, end: 106200, times: [91620, 96480, 102150], points: [8, 12, 9], baseline: null };
     assert.deepEqual(geometry(series), {
-        line: "15,40 60,12.6 112.5,33.15",
-        area: "15,40 60,12.6 112.5,33.15 112.5,42 15,42",
+        line: "15,40 60,16.8 112.5,34.2",
+        area: "15,40 60,16.8 112.5,34.2 112.5,42 15,42",
         baselineY: null,
     });
     const flat = { start: 86400, end: 172800, times: [86400, 172800], points: [5, 5], baseline: null };
     assert.deepEqual(geometry(flat).line.split(" ").map((pair) => pair.split(",").map(Number)),
-        [[0, 12.6 + 13.7], [150, 12.6 + 13.7]]);
+        [[0, 16.8 + 11.6], [150, 16.8 + 11.6]]);
     assert.equal(geometry(undefined), null);
     assert.equal(geometry({ ...flat, times: [90000], points: [5] }), null);
     assert.equal(geometry({ ...flat, points: [1, null] }), null);
@@ -84,27 +84,35 @@ test("SVG 依時間連線，填色限於交易時段，平盤置中，昨收缺�
     }
 });
 
-test("SVG 昨收線是白色 0.6、線寬 1、3 on／2 off 的虛線，納入縱軸範圍，沒有昨收時不畫", () => {
+test("SVG 漲跌基準線是漲跌色 0.6、線寬 1、3 on／2 off 的虛線，納入縱軸範圍，沒有基準時不畫", () => {
     const geometry = (series) => structuredClone(chartGeometry(series));
     const series = { start: 90000, end: 106200, times: [91620, 96480, 102150], points: [8, 12, 9], baseline: 13 };
     assert.deepEqual(geometry(series), {
-        line: "15,40 60,18.08 112.5,34.52",
-        area: "15,40 60,18.08 112.5,34.52 112.5,42 15,42",
-        baselineY: 12.6,
+        line: "15,40 60,21.44 112.5,35.36",
+        area: "15,40 60,21.44 112.5,35.36 112.5,42 15,42",
+        baselineY: 16.8,
     });
     assert.equal(geometry({ ...series, baseline: 4 }).baselineY, 40);
-    assert.equal(geometry({ ...series, baseline: 9 }).baselineY, 33.15);
+    assert.equal(geometry({ ...series, baseline: 9 }).baselineY, 34.2);
     for (const baseline of [null, undefined, "13", Infinity]) {
         assert.equal(geometry({ ...series, baseline }).baselineY, null, String(baseline));
     }
     assert.deepEqual(structuredClone(BASELINE_STYLE), {
-        stroke: "#ffffff", strokeOpacity: "0.6", strokeWidth: "1", strokeDasharray: "3 2", vectorEffect: "non-scaling-stroke",
+        stroke: "currentColor", strokeOpacity: "0.6", strokeWidth: "1", strokeDasharray: "3 2", vectorEffect: "non-scaling-stroke",
     });
     // renderChart 是 JSX，Node 不能執行：檢查原始碼只剩一條 <line>，樣式整組取自 BASELINE_STYLE 且不被覆寫。
     const renderSource = source.match(/\nconst renderChart = [\s\S]*?\n};\n/)[0];
     assert.equal(renderSource.match(/<line\b/g).length, 1);
     assert.match(renderSource, /baselineY !== null && <line x1="0" x2="150" y1=\{baselineY\} y2=\{baselineY\} \{\.\.\.BASELINE_STYLE\} \/>/);
     const order = ["<polygon", "<line", "<polyline"].map((tag) => renderSource.indexOf(tag));
+    // currentColor 取自 svg 的漲跌 class，要與漲跌數字用同一個 direction 與同一組 CSS 顏色。
+    assert.match(renderSource, /<svg className=\{`quote-chart \$\{direction\}`\}/);
+    const quoteSource = source.match(/\nconst renderQuote = [\s\S]*?\n};\n/)[0];
+    assert.match(quoteSource, /\{renderChart\(series, quote\.direction\)\}/);
+    assert.match(quoteSource, /className=\{`change pct \$\{quote\.direction\}`\}/);
+    assert.match(source, /\n\.up \{\n  color: #3ddc69;\n\}\n/);
+    assert.match(source, /\n\.down \{\n  color: #ff513f;\n\}\n/);
+    assert.doesNotMatch(source.match(/\n\.quote-chart \{[^}]*\}/)[0], /color/);
     assert.ok(order[0] !== -1 && order[0] < order[1] && order[1] < order[2], String(order));
 });
 
