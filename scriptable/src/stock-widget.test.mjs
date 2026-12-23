@@ -273,13 +273,13 @@ test("Python 對拍：高精度運算、科學記號、千分位與超出 Decima
     compare([YAHOO_DEF], { yahoo: { "VWRA.L": '{"chart":{"result":[{"meta":{"regularMarketPrice":9007199254740993,"chartPreviousClose":9007199254740992}}]}}' } });
 });
 
-test("請求構造：逐筆比對 bash curl 參數，唯一差異是 Yahoo 的 interval 改為 5m", () => {
+test("請求構造：每一筆 URL、method、header、body 與 bash curl 參數相符", () => {
     const bash = original.slice(original.indexOf("const liveScript = `"), original.indexOf("const liveCommand = `"));
     const ua = bash.match(/BROWSER_USER_AGENT="([^"]+)"/)[1];
     const timeoutPairs = [...bash.matchAll(/--connect-timeout (\d+) --max-time (\d+)/g)];
     assert.equal(timeoutPairs.length, 5);
     const yahooURL = bash.match(/fetch_url "(https:\/\/[^"\n]+)"/)[1];
-    assert.ok(yahooURL.endsWith("$encoded?interval=1d&range=1d"));
+    assert.ok(yahooURL.endsWith("$encoded?interval=5m&range=1d"));
     const krakenURL = bash.match(/"(https:\/\/api\.kraken[^"\n]+)"/)[1];
     const twseURLs = [...bash.matchAll(/"(https:\/\/mis\.twse[^"\n]+)"/g)].map((match) => match[1]);
     const taifexURL = bash.match(/"(https:\/\/mis\.taifex[^"\n]+)"/)[1];
@@ -298,7 +298,7 @@ test("請求構造：逐筆比對 bash curl 參數，唯一差異是 Yahoo 的 i
         let headers = {};
         let body = null;
         if (spec.source === "yahoo") {
-            url = yahooURL.replace("$encoded", encodeURIComponent(spec.code)).replace("interval=1d", "interval=5m");
+            url = yahooURL.replace("$encoded", encodeURIComponent(spec.code));
             headers = { "User-Agent": ua };
         } else if (spec.source === "kraken") url = krakenURL.replace("$1", spec.code);
         else if (spec.source === "taifex") {

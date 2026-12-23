@@ -1,3 +1,5 @@
+import { run } from "uebersicht";
+
 export const refreshFrequency = 900000;
 const COLUMN_SIZE = 6;
 const QUOTE_DEFS = [
@@ -53,6 +55,63 @@ const TAIFEX_NIGHT_FETCH_EXPORTS = TAIFEX_NIGHT_CIDS.map(
     (cid) => `export TAIFEX_NIGHT_${cid}="$(fetch_taifex_night ${JSON.stringify(cid)})"`,
 ).join("\n");
 const LIVE_PLACEHOLDER_JSON = JSON.stringify({ updatedAt: "", quotes: LIVE_PLACEHOLDER_QUOTES });
+
+// 折線與報價共用同一批資料，另印一行，避免改動 normalizer 的輸出與 final.json。
+const PYTHON_CHART_SCRIPT = `
+import json
+import math
+import os
+
+def chart_number(value):
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
+
+def chart_series(index):
+    for key in (f"YAHOO_JSON_{index}", f"YAHOO_JSON_CACHE_{index}"):
+        try:
+            result = json.loads(os.environ.get(key, ""))["chart"]["result"][0]
+            meta = result["meta"]
+            price = chart_number(meta["regularMarketPrice"])
+        except (ValueError, KeyError, IndexError, TypeError):
+            continue
+        if price is None:
+            continue
+
+        # 最新價可用就選定這份資料，點數不足也不混用快取。
+        try:
+            closes = result["indicators"]["quote"][0]["close"]
+        except (KeyError, IndexError, TypeError):
+            return None
+        if not isinstance(closes, list):
+            return None
+        points = [n for n in map(chart_number, closes) if n is not None]
+        points.append(price)
+        if len(points) < 2:
+            return None
+        return {"points": points, "baseline": chart_number(meta.get("chartPreviousClose"))}
+
+try:
+    defs = json.loads(os.environ["QUOTE_DEFS_JSON"])
+    codes = json.loads(os.environ["YAHOO_CODES_JSON"])
+    indices = {code: index for index, code in enumerate(codes)}
+    charts = {}
+    for quote_def in defs:
+        source = quote_def if quote_def["source"] == "yahoo" else quote_def.get("fallback")
+        if not source or source["source"] != "yahoo" or source["code"] not in indices:
+            continue
+        series = chart_series(indices[source["code"]])
+        if series:
+            charts[quote_def["symbol"]] = series
+    print(json.dumps({"charts": charts}, allow_nan=False))
+except Exception:
+    print('{"charts": {}}')
+`.trim();
+
 const PYTHON_NORMALIZER_SCRIPT = `
 import json
 import os
@@ -489,7 +548,7 @@ fetch_yahoo() {
   local code=$1
   local encoded=$2
   local payload
-  payload=$(fetch_url "https://query1.finance.yahoo.com/v8/finance/chart/$encoded?interval=1d&range=1d" || true)
+  payload=$(fetch_url "https://query1.finance.yahoo.com/v8/finance/chart/$encoded?interval=5m&range=1d" || true)
   if is_yahoo_payload_usable "$payload"; then
     write_market_cache "yahoo-$code" "$payload"
     printf '%s' "$payload"
@@ -538,6 +597,10 @@ export FINAL_CACHE_JSON
 python3 - <<'PY'
 ${PYTHON_NORMALIZER_SCRIPT}
 PY
+
+python3 - <<'PY' || true
+${PYTHON_CHART_SCRIPT}
+PY
 `.trim();
 const liveCommand = `
 /bin/bash <<'BASH'
@@ -546,29 +609,101 @@ BASH
 `.trim();
 export const command = liveCommand;
 
-const renderQuote = (quote) => (
-    <div className="quote" key={quote.symbol}>
-        <div className="quote-main">
-            <div className="quote-left">
-                <div className="label-wrap">
-                    <span className={`triangle ${quote.direction}`} />
-                    <span className="symbol">{quote.symbol}</span>
+function quoteUrl(def) {
+    const source = def.source === "yahoo" ? def : def.fallback;
+    if (!source || source.source !== "yahoo" || !source.code) return null;
+    const encoded = encodeURIComponent(source.code);
+    return def.source === "twse_index" || def.source === "twse_stock"
+        ? `https://tw.stock.yahoo.com/quote/${encoded}`
+        : `https://finance.yahoo.com/quote/${encoded}/`;
+}
+
+function shellQuote(value) {
+    return "'" + value.replace(/'/g, "'\\''") + "'";
+}
+
+function splitOutput(output) {
+    const lines = (typeof output === "string" ? output.trim() : "").split("\n");
+    const index = lines.findIndex((line) => line.startsWith('{"charts"'));
+    let charts = {};
+    if (index !== -1) {
+        const [chartLine] = lines.splice(index, 1);
+        try {
+            charts = JSON.parse(chartLine).charts || {};
+        } catch (_) {
+            // 折線資料損壞時，仍照常解析報價。
+        }
+    }
+    return { quoteJson: lines.join("\n").trim(), charts };
+}
+
+function chartGeometry(series) {
+    if (!series || !Array.isArray(series.points)) return null;
+    const { points, baseline } = series;
+    if (points.length < 2 || !points.every(Number.isFinite)) return null;
+    const hasBaseline = Number.isFinite(baseline);
+    const range = hasBaseline ? [...points, baseline] : points;
+    let low = Math.min(...range);
+    let high = Math.max(...range);
+    if (low === high) {
+        low -= 1;
+        high += 1;
+    }
+    // 與 iPhone large 相同，150 × 42 的座標上下各留 2。
+    const y = (value) => 2 + (high - value) / (high - low) * 38;
+    const line = points.map((value, index) => `${150 * index / (points.length - 1)},${y(value)}`).join(" ");
+    return { line, baselineY: hasBaseline ? y(baseline) : null };
+}
+
+const renderChart = (series, direction) => {
+    const geometry = chartGeometry(series);
+    if (!geometry) return null;
+    const { line, baselineY } = geometry;
+    return (
+        <svg className={`quote-chart ${direction}`} viewBox="0 0 150 42" preserveAspectRatio="none" aria-hidden="true">
+            <polygon points={`${line} 150,42 0,42`} fill="currentColor" fillOpacity="0.12" />
+            {baselineY !== null && (
+                <line x1="0" x2="150" y1={baselineY} y2={baselineY} stroke="currentColor"
+                    strokeOpacity="0.2" strokeWidth="0.6" strokeDasharray="3 3" vectorEffect="non-scaling-stroke" />
+            )}
+            <polyline points={line} fill="none" stroke="currentColor" strokeOpacity="0.5"
+                strokeWidth="1.2" vectorEffect="non-scaling-stroke" />
+        </svg>
+    );
+};
+
+const renderQuote = (quote, charts) => {
+    const def = QUOTE_DEFS.find((item) => item.symbol === quote.symbol || item.nightSymbol === quote.symbol);
+    const available = def && quote.price !== "--";
+    const url = available ? quoteUrl(def) : null;
+    // 夜盤仍開 TWII 報價頁，但現貨折線不適用於期貨。
+    const series = available && quote.symbol !== def.nightSymbol ? charts[def.symbol] : null;
+    return (
+        <div className={url ? "quote clickable" : "quote"} key={quote.symbol}
+            onClick={url ? () => run(`open ${shellQuote(url)}`) : undefined}>
+            {renderChart(series, quote.direction)}
+            <div className="quote-main">
+                <div className="quote-left">
+                    <div className="label-wrap">
+                        <span className={`triangle ${quote.direction}`} />
+                        <span className="symbol">{quote.symbol}</span>
+                    </div>
+                    <span className="price">{quote.price}</span>
                 </div>
-                <span className="price">{quote.price}</span>
-            </div>
-            <div className="delta-wrap">
-                <div className={`change pct ${quote.direction}`}>
-                    {quote.changePct}
-                </div>
-                <div className={`change ${quote.direction}`}>
-                    {quote.change}
+                <div className="delta-wrap">
+                    <div className={`change pct ${quote.direction}`}>
+                        {quote.changePct}
+                    </div>
+                    <div className={`change ${quote.direction}`}>
+                        {quote.change}
+                    </div>
                 </div>
             </div>
         </div>
-    </div>
-);
+    );
+};
 
-const renderBoard = (quotes, updatedAt) => {
+const renderBoard = (quotes, updatedAt, charts = {}) => {
     const columns = [
         quotes.slice(0, COLUMN_SIZE),
         quotes.slice(COLUMN_SIZE),
@@ -579,7 +714,7 @@ const renderBoard = (quotes, updatedAt) => {
             <div className="grid">
                 {columns.map((column, index) => (
                     <div className="column" key={index}>
-                        {column.map(renderQuote)}
+                        {column.map((quote) => renderQuote(quote, charts))}
                     </div>
                 ))}
             </div>
@@ -589,22 +724,22 @@ const renderBoard = (quotes, updatedAt) => {
 };
 
 export const render = ({ output }) => {
-    const normalizedOutput = typeof output === "string" ? output.trim() : "";
+    const { quoteJson, charts } = splitOutput(output);
 
-    if (!normalizedOutput) {
+    if (!quoteJson) {
         return renderBoard(LIVE_PLACEHOLDER_QUOTES, "");
     }
 
     try {
-        const parsed = JSON.parse(normalizedOutput);
+        const parsed = JSON.parse(quoteJson);
         const quotes = Array.isArray(parsed) ? parsed : parsed.quotes || [];
         const updatedAt = Array.isArray(parsed) ? "" : parsed.updatedAt || "";
-        return renderBoard(quotes, updatedAt);
+        return renderBoard(quotes, updatedAt, charts);
     } catch (e) {
         return (
             <div className="error">
                 <div className="error-title">parse failed: {e.message}</div>
-                <pre>{normalizedOutput}</pre>
+                <pre>{quoteJson}</pre>
             </div>
         );
     }
@@ -647,8 +782,25 @@ font-size: 11px;
 }
 
 .quote {
+  position: relative;
   padding: 12px 2px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.18);
+}
+
+.quote.clickable {
+  cursor: pointer;
+}
+
+.quote.clickable:hover {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.quote-chart {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
 }
 
 .quote:last-child {
@@ -657,6 +809,7 @@ font-size: 11px;
 }
 
 .quote-main {
+  position: relative;
   display: flex;
   justify-content: space-between;
   align-items: center;

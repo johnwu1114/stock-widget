@@ -2,7 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
+import { createRequire } from "node:module";
+import vm from "node:vm";
 
+const iphone = createRequire(import.meta.url)("../scriptable/src/stock-widget.js");
 const source = readFileSync(new URL("./index.jsx", import.meta.url), "utf8");
 const pythonScriptMatch = source.match(
     /const PYTHON_NORMALIZER_SCRIPT = `([\s\S]*?)`\.trim\(\);\n\nconst liveScript = `/,
@@ -13,6 +16,60 @@ if (!pythonScriptMatch) {
 }
 
 const pythonScript = pythonScriptMatch[1].replaceAll("\\\\", "\\");
+const chartScriptMatch = source.match(
+    /const PYTHON_CHART_SCRIPT = `([\s\S]*?)`\.trim\(\);/,
+);
+assert.ok(chartScriptMatch, "必須能從 index.jsx 抽出 PYTHON_CHART_SCRIPT");
+const chartScript = chartScriptMatch[1].replaceAll("\\\\", "\\");
+
+const helperMatch = source.match(
+    /export const command = liveCommand;\n\n([\s\S]*?)\n\nconst renderChart = /,
+);
+assert.ok(helperMatch, "必須能抽出 render 的純函式");
+const { quoteUrl, shellQuote, splitOutput, chartGeometry } = vm.runInNewContext(
+    `${helperMatch[1]}\n({ quoteUrl, shellQuote, splitOutput, chartGeometry })`,
+);
+
+test("桌面版 12 筆報價頁網址與 iPhone 逐筆相同", () => {
+    const defs = vm.runInNewContext(source.match(/const QUOTE_DEFS = (\[[\s\S]*?\n\]);/)[1]);
+    assert.equal(defs.length, 12);
+    for (const def of defs) {
+        assert.equal(quoteUrl(def), iphone.quoteUrl(def), def.symbol);
+    }
+    assert.equal(quoteUrl({ source: "kraken", code: "XBTUSD" }), null);
+});
+
+test("shellQuote 保留單引號，避免 shell 展開網址內容", () => {
+    const url = "https://example.com/quote/O'Brien's?a=$HOME&b=2";
+    const result = spawnSync("/bin/bash", ["-c", `printf '%s' ${shellQuote(url)}`], { encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, url);
+});
+
+test("拆行保留單行或多行報價，折線損壞或缺少時仍可顯示報價，空輸出保留佔位", () => {
+    const quoteJson = '{"updatedAt":"","quotes":[]}';
+    const charts = { TWII: { points: [1, 2], baseline: 0 } };
+    const chartLine = JSON.stringify({ charts });
+    const split = (output) => structuredClone(splitOutput(output));
+    assert.deepEqual(split(quoteJson), { quoteJson, charts: {} });
+    assert.deepEqual(split(`${quoteJson}\n${chartLine}\n`), { quoteJson, charts });
+    assert.deepEqual(split(`${quoteJson}\n{"charts": {`), { quoteJson, charts: {} });
+    assert.deepEqual(split(""), { quoteJson: "", charts: {} });
+    assert.deepEqual(split(`[\n]\n${chartLine}`), { quoteJson: "[\n]", charts });
+    assert.throws(() => JSON.parse(split(`損壞\n${chartLine}`).quoteJson), SyntaxError);
+});
+
+test("SVG 平盤置中，昨收納入範圍，盤中點等距排列且上下留白", () => {
+    const geometry = (series) => structuredClone(chartGeometry(series));
+    assert.deepEqual(geometry({ points: [5, 5], baseline: null }), { line: "0,21 150,21", baselineY: null });
+    assert.deepEqual(geometry({ points: [10, 12, 11], baseline: 8 }), {
+        line: "0,21 75,2 150,11.5",
+        baselineY: 40,
+    });
+    assert.equal(geometry(undefined), null);
+    assert.equal(geometry({ points: [5] }), null);
+    assert.equal(geometry({ points: [1, null] }), null);
+});
 
 const yahooPayload = (price, previousClose, closes = [price]) =>
     JSON.stringify({
@@ -31,6 +88,67 @@ const yahooPayload = (price, previousClose, closes = [price]) =>
             error: null,
         },
     });
+
+function runCharts({ yahoo = {}, yahooCache = {} }, defs = iphone.QUOTE_DEFS) {
+    const codes = iphone.sourceCodes(defs).yahoo || [];
+    const env = {
+        ...process.env,
+        QUOTE_DEFS_JSON: JSON.stringify(defs),
+        YAHOO_CODES_JSON: JSON.stringify(codes),
+    };
+    codes.forEach((code, index) => {
+        env[`YAHOO_JSON_${index}`] = yahoo[code] || "";
+        env[`YAHOO_JSON_CACHE_${index}`] = yahooCache[code] || "";
+    });
+    const result = spawnSync("python3", ["-c", chartScript], { env, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr, "");
+    assert.match(result.stdout, /^\{"charts": .*\}\n$/);
+    return JSON.parse(result.stdout).charts;
+}
+
+test("折線優先取即時資料，跳過缺值與非數字，最後補最新價", () => {
+    const yahoo = {
+        "VALU.L": yahooPayload("100", "97", [98, null, "99.5", false, " ", "錯誤", "Infinity"]),
+        "USSC.L": yahooPayload(12, "NaN", [11]),
+        AVES: yahooPayload(10, 8, [null]),
+    };
+    const cached = yahooPayload(80, 81, [82, 79]);
+    assert.deepEqual(runCharts({ yahoo, yahooCache: { "VALU.L": cached, AVES: cached } }), {
+        "VALU.L": { points: [98, 99.5, 100], baseline: 97 },
+        "USSC.L": { points: [11, 12], baseline: null },
+    });
+});
+
+test("折線在最新價無效或 JSON 損壞時改讀快取，沒有可用資料就略過", () => {
+    const yahoo = { AVES: "{", AVDV: yahooPayload("Infinity", 20, [21]), "IB01.L": "429" };
+    const yahooCache = { AVES: yahooPayload(12, 10, [11]), AVDV: yahooPayload(32, 30, [31]) };
+    assert.deepEqual(runCharts({ yahoo, yahooCache }), {
+        AVES: { points: [11, 12], baseline: 10 },
+        AVDV: { points: [31, 32], baseline: 30 },
+    });
+    assert.deepEqual(runCharts({ yahoo }), {});
+});
+
+test("折線與 iPhone 的 chartSeries 逐檔對拍，TWII 用備援代碼、BTC/USD 用主代碼", () => {
+    const input = {
+        yahoo: {
+            "^TWII": yahooPayload(102, 100, [101]),
+            "BTC-USD": yahooPayload(22, 20, [21]),
+            "009816.TW": yahooPayload(null, 12, [13]),
+            "TWD=X": yahooPayload("31.5", null, [null, false, "31.2", 31]),
+            "GC=F": yahooPayload(100, 99, []),
+        },
+        yahooCache: { "009816.TW": yahooPayload(14, 12, [13]) },
+    };
+    const defs = [...iphone.QUOTE_DEFS, { symbol: "無 Yahoo 來源", source: "kraken", code: "BTC-USD" }];
+    const charts = runCharts(input, defs);
+    assert.deepEqual(charts.TWII, { points: [101, 102], baseline: 100 });
+    assert.deepEqual(charts["BTC/USD"], { points: [21, 22], baseline: 20 });
+    for (const def of defs) {
+        assert.deepEqual(charts[def.symbol] ?? null, iphone.chartSeries(def, input), def.symbol);
+    }
+});
 
 const runNormalizer = (env) =>
     spawnSync("python3", ["-c", pythonScript], {
