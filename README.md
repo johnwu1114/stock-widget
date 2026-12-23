@@ -79,4 +79,4 @@ node --test scriptable/src/loader.test.mjs
 
 ## 更多
 
-架構、備援順序，以及踩過的雷（Yahoo 的 User-Agent、TWII 的時段判斷等）都寫在 [AGENTS.md](AGENTS.md)。那份同時是 AI agent 會讀的指引，修改前先看。
+架構、備援順序，以及踩過的雷（Yahoo 的 User-Agent、TWII 的時段判斷等）都寫在 [AGENTS.md](AGENTS.md)。那份同時是 AI agent 會讀的指引，修改前先看。各項設計的改版經過在 [docs/history.md](docs/history.md)。

@@ -2,6 +2,8 @@
 
 Codex 與 Claude Code 都直接讀本檔（2026-12-23 實測：Claude Code 2.1.355 的 `claude -p "/context"`、codex-cli 0.179.0 的 `codex debug prompt-input` 都顯示有載入本檔）。Claude Code 預設只有在工作目錄與上層都沒有 `CLAUDE.md`／`.claude/CLAUDE.md`／`CLAUDE.local.md` 時才讀 `AGENTS.md`：這個 repo 不要再加這三個檔，非加不可就讓它只含一行 `@AGENTS.md`。
 
+本檔不得超過 32,768 bytes：這是 Codex 預設的載入上限，超過時檔尾會被靜默截掉（codex-cli 0.179.0 實測），跑 `stock-widget/index.test.mjs` 時會失敗。
+
 ## 這個 repo 是什麼
 
 這是實際生效中的 Übersicht widgets 目錄（`~/Library/Application Support/Übersicht/widgets`）。Übersicht 會把此處的 `.js`／`.jsx`／`.coffee` 檔案當作桌面 widget 載入（例外見下方 ⚠️），存檔即熱重載，**沒有 build 步驟**。每個 widget 檔需要 export：`command`（每次 refresh 執行的 shell 指令）、`refreshFrequency`（毫秒）、`render({output})`、以及 `className`（Emotion CSS 字串）。
@@ -9,6 +11,8 @@ Codex 與 Claude Code 都直接讀本檔（2026-12-23 實測：Claude Code 2.1.3
 目前唯一的 widget 是 `stock-widget/`。
 
 另有同一套邏輯的 iPhone 版：[scriptable/src/stock-widget.js](scriptable/src/stock-widget.js)，見下方「Scriptable 版（iPhone）」。
+
+本檔以現行規則為主，各項設計的改版經過在 [docs/history.md](docs/history.md)，想把行為改回舊作法前先看。
 
 ⚠️ Übersicht 不只載入 `.jsx`：任何 `.js`／`.jsx`／`.coffee` 都會被當成 widget，只有路徑含 `/node_modules/`、`/src/`、`/lib/` 的不載入（`/Applications/Übersicht.app/Contents/Resources/server.js` 的 `isWidgetPath`，2026-12-12 查證）。不是 widget 的 `.js` 一律放在 `src/` 底下。
 
@@ -81,7 +85,7 @@ Python 對每筆依序試：主來源即時值 → `fallback` 即時值 → 主�
 | BTC/USD、ETH/USD | Yahoo（含逐筆快取） | Kraken |
 | 其餘 Yahoo 標的 | Yahoo（含逐筆快取） | 無，只有上次成功值 |
 
-- fallback 的上游每次 refresh 都會抓（不是失敗才抓），Yahoo 因此每次共 12 個請求（2026-12-23 加回 S&P500、新增黃金；2026-11-19 曾減到 10 個）；2026-10-17 以 12 個請求連跑數次沒有 429。
+- fallback 的上游每次 refresh 都會抓（不是失敗才抓），Yahoo 因此每次共 12 個請求；2026-10-17 以 12 個請求連跑數次沒有 429。
 - 「上次成功值」以 symbol 比對；TWII 在日盤時段只接受 `TWII` 的舊值、不接受 `TWII 夜`，理由同下方的時段硬閘。
 - 整片都失敗時（沒有任何一筆從即時值或逐筆快取解析成功；上次成功值不算）維持舊行為：原樣印出 `final.json`（沒有就印 `--` 佔位），不覆寫它。
 - 舊值不會標示成過期；上游長期封鎖時畫面會一直停在最後一次的數字。
@@ -155,13 +159,11 @@ TWII 現貨 13:30 收盤，夜盤（15:00–隔日 05:00）只有期貨在交易
 - x 軸：`(t - start) / (end - start) × 寬`，每格用自己的交易時段。
   - 收盤後、開盤前都填滿整格（開盤前顯示前一個完整時段）。盤中從左往右長，右邊留白代表時段還剩多少。Yahoo 網頁的小走勢圖實測也是這樣（2026-12-23）。
   - 填色區只到首尾點正下方。
-  - 2026-12-23 的演變：v6、v7 依點的順序撐滿整格。v8 改成統一的「台北 08:00 起 24 小時」，結果台股收盤後右邊大片空白、美股開盤前左邊大片空白，使用者覺得怪。v12 改成各自的交易時段。
-- 唯一的橫線是漲跌基準（Yahoo 用 `chartPreviousClose`，台指期夜盤用 `CRefPrice`），與漲跌幅文字同色（漲綠跌紅）、不透明度 0.6、線寬 1、3 on／2 off 虛線，橫跨整格。它與漲跌數字、紅綠填色同一個基準；查到的看盤介面（Apple 股市、Google Finance、Yahoo、Robinhood）畫的也都是昨收。2026-12-23 的演變：
-  - 原本是方向色、不透明度 0.2 的昨收虛線。
-  - 使用者要求加開盤價線。開盤與昨收通常很接近，兩條線擠在一起又太淡，於是改成只留開盤線並加亮（v10）。
-  - 使用者問業界作法後，改回昨收，沿用加亮後的樣式（v12）。
-  - 使用者要求改成漲跌幅的顏色，其餘樣式不變（v16）。桌面版 `BASELINE_STYLE` 用 `currentColor`，顏色來自 svg 的 `up`／`down` class。
-- y 軸最高只用到格高的 60%（上緣 `height × 0.4`、下緣 `height - 2`；2026-12-23 使用者先指定 80%，同日改成 70%，再改成 60%），依序列與漲跌基準的最小、最大值縮放。價格平穩的標的會把小波動放大：2026-12-23 IB01.L 有一根 5 分鐘 K 收在 122.90（其餘 123.06–123.12），畫成整個可用高度的尖刺（IB01.L 同日稍後換成 VT）。這是 Yahoo 的原始資料，不要過濾。
+  - 為什麼不用統一的時間軸：見 [docs/history.md](docs/history.md)〈背景折線的 x 軸〉。
+- 唯一的橫線是漲跌基準（Yahoo 用 `chartPreviousClose`，台指期夜盤用 `CRefPrice`），與漲跌幅文字同色（漲綠跌紅）、不透明度 0.6、線寬 1、3 on／2 off 虛線，橫跨整格。它與漲跌數字、紅綠填色同一個基準（都是昨收；TWSE 為主來源時數字取 TWSE 的 `y`、虛線取 Yahoo，來源不同）；查到的看盤介面（Apple 股市、Google Finance、Yahoo、Robinhood）畫的也都是昨收。
+  - 桌面版 `BASELINE_STYLE` 用 `currentColor`，顏色來自 svg 的 `up`／`down` class。
+  - 本專案曾改成開盤線又改回昨收，經過見 [docs/history.md](docs/history.md)〈漲跌基準線〉。
+- y 軸最高只用到格高的 60%（上緣 `height × 0.4`、下緣 `height - 2`），依序列與漲跌基準的最小、最大值縮放。價格平穩的標的會把小波動放大：2026-12-23 IB01.L 有一根 5 分鐘 K 收在 122.90（其餘 123.06–123.12），畫成整個可用高度的尖刺（IB01.L 同日稍後換成 VT）。這是 Yahoo 的原始資料，不要過濾。
 - 兩版依畫面顯示的代號選圖。`TWII` 用 Yahoo `^TWII` 現貨，`TWII 夜` 用 TAIFEX 台指期近月 1 分 K。只有 normalizer 決定日夜盤切換，圖表不另判時段。
   - 每次刷新先向 `getQuoteList` 取夜盤清單。跳過 `-P` 現貨，取第一筆期貨的 `SymbolID`。只接受英數字與連字號。取得合法代碼才 POST 到 `getChartData1M`。桌面版用 `TAIFEX_CHART_<cid>` 傳給 Python。
   - `getChartData1M` 沒有公開文件，是從 `mis.taifex.com.tw/futures/` 前端延遲載入的 `_nuxt/*.js` chunk 搜出來的（同處還有 `getChartDataTick`、`getChartData1M_mem`）。哪天失效，照同樣方法重找。
@@ -184,14 +186,12 @@ TWII 現貨 13:30 收盤，夜盤（15:00–隔日 05:00）只有期貨在交易
   - 第一批 17 個請求並行送出。全部完成後，有合法近月代碼才送第 18 個請求，沿用 `fetchRequest` 的 6 秒總逾時。載入器下載程式另算 1 個請求。
   - 底部「更新於」只顯示 HH:mm（桌面版是 `MM/DD HH:MM:SS`）：iOS 決定什麼時候刷新，不保證 15 分鐘一次。
   - medium、small 不顯示漲跌值。
-  - 報價格內的字全部用 bold。large 代號 15pt、數字 13pt；medium、small 維持 9.5pt／8pt，因為 12 筆已經可能放不下（見本節最後）。2026-12-23 使用者要求加粗、加大，原本是 semibold 14pt／12pt。
+  - 報價格內的字全部用 bold。large 代號 15pt、數字 13pt；medium、small 維持 9.5pt／8pt，因為 12 筆已經可能放不下（見本節最後）。
     - 用 macOS 字型度量估算，large 的代號列以 `009816.TW` 加 `+3.63%` 為例，含三角形框與間距約 152pt，已接近或超過實際格寬（約 123–160pt）。文字設了 `minimumScaleFactor = 0.55`，實機會縮字還是裁切尚未確認。
   - 在 Scriptable App 內手動執行時預覽 large，與主畫面實際使用的尺寸相同。
   - small 只顯示一欄：widget 參數填 `left` 顯示左欄，其他值顯示右欄。
   - medium、large 每格設 `url` 開報價頁（`quoteUrl`）。small 不設：官方文件寫明 stack 的 `url` 只在 medium、large 有效。
-  - large 每格兩行：「代號｜漲跌幅」「價格｜漲跌值」，版面以桌面版為準。2026-12-23 改了兩次：
-    - v5 是三行，右側比左側低一行，使用者回報沒對齊。
-    - v6 兩行之間放彈性 spacer，第二行被推到 42pt 格子的底部、離第一行很遠；價格也從三角形的位置開始，沒有對齊代號。v7 改成兩行之間只留 2pt、上下各一個彈性 spacer 讓整塊垂直置中。
+  - large 每格兩行：「代號｜漲跌幅」「價格｜漲跌值」，版面以桌面版為準。兩行之間只留 2pt、上下各一個彈性 spacer 讓整塊垂直置中（改版經過見 [docs/history.md](docs/history.md)〈Scriptable large 版面〉）。
   - 價格對齊代號的作法：三角形放進固定寬度的框（`arrowBoxWidth`，字級 × 0.8 無條件進位），第二行開頭留「框寬＋列內間距 3pt」。SF Pro bold 的 ▲／▼ 寬約 0.765em（macOS 實測 15pt 為 11.45pt）。這個框是唯一允許寫死寬度的 stack，測試有排除它。
   - 背景圖固定畫成 150×42pt（large）或 150×22pt（medium、small），實際格寬依機型約 123–160pt。v6 實機截圖（2026-12-23）背景圖填滿整格、沒有明顯裁切；點擊後由哪個 App 開頁還沒確認。繪圖丟例外時只略過該格背景，不能讓整片掉進 `main` 的 catch。
 - 版面不要寫死欄寬：每一格都放彈性 spacer，iOS 才會依 widget 寬度平分各欄。2026-12-13 在 iPhone 上實測，欄寬寫死 130pt 時，large 右側空一塊、下半部也空著。large 的列距也用彈性 spacer 撐滿高度，最後一列後面也要放一個，否則底部時間會貼著最後一列。medium 只有約 155pt 高，維持固定列距。左右 padding 16pt，與 iOS 內建 widget 相同；只留 10pt 時文字會貼到圓角。
@@ -202,7 +202,7 @@ TWII 現貨 13:30 收盤，夜盤（15:00–隔日 05:00）只有期貨在交易
 
 ### 自動更新載入器
 
-2026-12-23 起，手機上貼的是 [scriptable/src/loader.js](scriptable/src/loader.js)，只要貼一次。原本每次改版都要使用者自己整份貼上；同日使用者問「手機版都沒改？」，原因是手機還在跑舊版。
+2026-12-23 起，手機上貼的是 [scriptable/src/loader.js](scriptable/src/loader.js)，只要貼一次。
 
 - 每次執行從 `https://raw.githubusercontent.com/johnwu1114/stock-widget/master/scriptable/src/stock-widget.js` 下載，用 `new Function` 執行。改了 `stock-widget.js` 要 push 到 GitHub `master`，手機才拿得到。raw 回 `cache-control: max-age=300`，實際生效還要等 iOS 下一次刷新。
 - 下載失敗、逾時、非 200、被重新導向、內容不完整或編譯失敗時，跑上次存在 `documentsDirectory()/stock-widget/stock-widget-source.js` 的版本，不覆寫它。兩者都沒有就顯示失敗原因（App 內執行會預覽）。
@@ -253,9 +253,6 @@ TWII 現貨 13:30 收盤，夜盤（15:00–隔日 05:00）只有期貨在交易
 
 ## 看實際畫面與突變測試
 
-- 桌面截圖：先用 Swift 的 `CGWindowListCopyWindowInfo` 列出視窗，找擁有者是 Übersicht、layer 為 -1、與主螢幕同大的那個視窗 id（2026-12-23 是 82292，Übersicht 重開後會變），再 `screencapture -x -o -l <id>`。
-  - 整張直接縮小時，widget 會糊成一片白：要先用 `sips -c` 裁出 widget 區域再縮。
-  - 存檔觸發熱重載後，要等 20–60 秒才有畫面。這段時間截到的是空白圖：裁切後的檔案小於約 100KB 就再等一下重拍。
+- 要截桌面畫面或量手機字寬時，先讀 [docs/visual-checks.md](docs/visual-checks.md)，照裡面的步驟做（含怎麼找視窗 id、先裁切再縮小、熱重載後要等 20–60 秒、JXA 叫不到的 API）。
 - `index.jsx` 的突變一律在 scratchpad 的副本上跑（`rsync -a --exclude .git` 複製過去）。每次存檔都會熱重載，並真的打 12 個 Yahoo 請求，連續突變可能被限流（429）。`scriptable/src/` 不會被 Übersicht 載入，可以直接在 repo 上改。
 - 兩版各自實作的解析邊界（數字格式、日期、缺欄位、時區），測資要放進兩份測試共用的檔案。只在一版測時，只改另一版的修改會讓兩版悄悄分歧：2026-12-23 驗收時這樣的突變有 9 個存活。
-- 手機排版要量字寬時，用 `osascript -l JavaScript` 搭配 `$.NSFont.boldSystemFontOfSize(n)` 與 `$(text).sizeWithAttributes(dict).width`；JXA 叫不到 `NSAttributedString.alloc.initWithStringAttributes`。

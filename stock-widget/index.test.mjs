@@ -806,3 +806,12 @@ test("a live fallback wins over the primary's stale yahoo cache", () => {
     assert.equal(result.status, 0, result.stderr);
     assert.equal(JSON.parse(result.stdout).quotes[0].price, "81,450");
 });
+
+test("AGENTS.md 不超過 Codex 預設的載入預算", () => {
+    // Codex 的 project_doc_max_bytes 預設 32,768 bytes，超過時檔尾會被靜默截掉（codex-cli 0.179.0 實測）。
+    const size = readFileSync(new URL("../AGENTS.md", import.meta.url)).length;
+    assert.ok(
+        size <= 32768,
+        `AGENTS.md 有 ${size} bytes，超過 32,768：先把改版經過搬到 docs/history.md，現行規則留在 AGENTS.md`,
+    );
+});
