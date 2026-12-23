@@ -43,18 +43,18 @@ ls ~/Library/Caches/uebersicht-stock-widget/
 2. **Bash 執行時** — Übersicht 每 `refreshFrequency`（15 分鐘）執行 heredoc。Bash 向四個上游抓資料：
    - Yahoo Finance（`query1.finance.yahoo.com/v8/finance/chart/{symbol}`，每個 symbol 各別抓）
    - TWSE（`mis.twse.com.tw` 批次端點，抓台股與指數）
-   - TAIFEX（`mis.taifex.com.tw/futures/api/getQuoteList`，抓台指期夜盤）
+   - TAIFEX（`mis.taifex.com.tw/futures/api/getQuoteList` 抓夜盤報價，取得近月代碼後再向同站的 `getChartData1M` 抓 1 分 K）
    - Kraken（`api.kraken.com/0/public/Ticker?pair=…`，只當 BTC/ETH 的 fallback，每對各抓一次）
 
-   每筆 fetch 都會在 `~/Library/Caches/uebersicht-stock-widget/` 下讀寫單純的純文字快取（放這裡而非 `/tmp` 是因為 macOS 開機會清 `/tmp`）。
+   Yahoo 逐筆回應與最後成功的報價存在 `~/Library/Caches/uebersicht-stock-widget/`（放這裡而非 `/tmp` 是因為 macOS 開機會清 `/tmp`）。TAIFEX 夜盤 1 分 K 不寫入快取。
 3. **Python normalizer** — bash 最後呼叫 `python3` 執行內嵌的 `PYTHON_NORMALIZER_SCRIPT`，所有 payload 都用環境變數傳入（`YAHOO_JSON_*`、`YAHOO_JSON_CACHE_*`、`TWSE_STOCKS`、`TAIFEX_NIGHT_*` 等）。Python 解析各來源、用 `Decimal` + `ROUND_HALF_UP` 做格式化，印出單行 JSON `{updatedAt, quotes: [{symbol, price, change, changePct, direction}]}`。
-4. **Python 折線** — 接著再跑 `PYTHON_CHART_SCRIPT`，從同一批 Yahoo payload 抽盤中序列，印第二行 `{"charts": …}`。見〈點擊開頁與背景折線〉。
+4. **Python 折線** — 接著再跑 `PYTHON_CHART_SCRIPT`，從 Yahoo 與 TAIFEX 回應抽出盤中序列，印第二行 `{"charts": …}`。見〈點擊開頁與背景折線〉。
 
 `render({output})` 先用 `splitOutput` 拆出折線那一行，其餘當報價 JSON，排版成固定的兩欄 grid（`COLUMN_SIZE = 6`）。若 `output` 為空（第一次 refresh、bash 還沒跑完）就用 `LIVE_PLACEHOLDER_QUOTES` 顯示 `--`。
 
 ### 新增/修改報價
 
-只改 `QUOTE_DEFS`。各 source 的 export 清單與 Python 環境變數佈局都是從這裡衍生的。Scriptable 版有一份照抄的 `QUOTE_DEFS`／`COLUMN_SIZE`，兩邊要一起改，否則 `scriptable/src/stock-widget.test.mjs` 會失敗。該測試也寫死了請求數（17）、顯示筆數（12）與 `--` 佔位數，增減報價時一併更新；改 Scriptable 版要遞增 `SCRIPT_VERSION`。每筆設定包含：
+只改 `QUOTE_DEFS`。各 source 的 export 清單與 Python 環境變數佈局都是從這裡衍生的。Scriptable 版有一份照抄的 `QUOTE_DEFS`／`COLUMN_SIZE`，兩邊要一起改，否則 `scriptable/src/stock-widget.test.mjs` 會失敗。該測試也寫死了請求數（第一批 17 筆，取得近月代碼時共 18 筆）、顯示筆數（12）與 `--` 佔位數，增減報價時一併更新；改 Scriptable 版要遞增 `SCRIPT_VERSION`。每筆設定包含：
 - `source`：`yahoo` | `twse_stock` | `twse_index`（`kraken` 只能放在 `fallback`）
 - `code`：對應來源的代碼（例如 `VWRA.L`、`^GSPC`、`tse_t00.tw`、`BTC-USD`、`TWD=X`）。Yahoo 的 code 會經 `encodeURIComponent` 進 URL，所以 `^GSPC` 這種可以直接寫。
 - 可選的 `priceDigits` / `changeDigits` / `pctDigits`（預設 2）
@@ -132,8 +132,8 @@ TWII 現貨 13:30 收盤，夜盤（15:00–隔日 05:00）只有期貨在交易
 - Yahoo 請求兩版都用 `interval=5m&range=1d`，同一個請求同時拿報價與盤中序列，請求數不變。2026-12-23 實測 8 檔（LSE、美股、指數、台股、期貨、加密幣、匯率），`interval=5m` 與 `interval=1d` 的 `regularMarketPrice`、`chartPreviousClose` 完全相同：決定昨收的是 range，不是 interval。
 - 序列另外抽，不進正規化的輸出、也不寫進 `final.json`：Python normalizer 與 Scriptable 的 `normalize` 要逐字對拍，多一個欄位就對不上。
   - 桌面版：`PYTHON_CHART_SCRIPT` 在 normalizer 之後另跑（`|| true`），印第二行。這一行失敗或缺少時照常顯示報價，只是不畫圖。
-  - iPhone 版：`chartSeries`。`index.test.mjs` 有兩邊逐檔對拍的測試。
-- 取序列的規則：
+  - iPhone 版：`chartSeries` 取 Yahoo 序列，`nightChartSeries` 取夜盤序列。`index.test.mjs` 有兩邊逐檔對拍的測試。
+- Yahoo 序列的規則：
   - Yahoo 代碼取主來源；主來源不是 Yahoo 就取 fallback（TWII 用 `^TWII`、009816 用 `009816.TW`）。
   - live 可用就用 live（點數不足也不混用快取），否則用快取。
   - `timestamp` 與 `close` 成對取，任一不是有限數字就整對略過。
@@ -148,16 +148,20 @@ TWII 現貨 13:30 收盤，夜盤（15:00–隔日 05:00）只有期貨在交易
   - 收盤後、開盤前都填滿整格（開盤前顯示前一個完整時段）。盤中從左往右長，右邊留白代表時段還剩多少。Yahoo 網頁的小走勢圖實測也是這樣（2026-12-23）。
   - 填色區只到首尾點正下方。
   - 2026-12-23 的演變：v6、v7 依點的順序撐滿整格。v8 改成統一的「台北 08:00 起 24 小時」，結果台股收盤後右邊大片空白、美股開盤前左邊大片空白，使用者覺得怪。v12 改成各自的交易時段。
-- 唯一的橫線是昨收（`chartPreviousClose`），白色、不透明度 0.6、線寬 1、3 on／2 off 虛線，橫跨整格。它與漲跌數字、紅綠填色同一個基準；查到的看盤介面（Apple 股市、Google Finance、Yahoo、Robinhood）畫的也都是昨收。2026-12-23 的演變：
+- 唯一的橫線是漲跌基準（Yahoo 用 `chartPreviousClose`，台指期夜盤用 `CRefPrice`），白色、不透明度 0.6、線寬 1、3 on／2 off 虛線，橫跨整格。它與漲跌數字、紅綠填色同一個基準；查到的看盤介面（Apple 股市、Google Finance、Yahoo、Robinhood）畫的也都是昨收。2026-12-23 的演變：
   - 原本是方向色、不透明度 0.2 的昨收虛線。
   - 使用者要求加開盤價線。開盤與昨收通常很接近，兩條線擠在一起又太淡，於是改成只留開盤線並加亮（v10）。
   - 使用者問業界作法後，改回昨收，沿用加亮後的樣式（v12）。
-- y 軸最高只用到格高的 70%（上緣 `height × 0.3`、下緣 `height - 2`；2026-12-23 使用者先指定 80%，同日改成 70%），依序列與昨收的最小、最大值縮放。價格平穩的標的會把小波動放大：2026-12-23 IB01.L 有一根 5 分鐘 K 收在 122.90（其餘 123.06–123.12），畫成整個可用高度的尖刺（IB01.L 同日稍後換成 VT）。這是 Yahoo 的原始資料，不要過濾。
-- TWII 夜盤不畫：夜盤漲跌的基準是期貨，Yahoo `^TWII` 的走勢卻是現貨。
+- y 軸最高只用到格高的 70%（上緣 `height × 0.3`、下緣 `height - 2`；2026-12-23 使用者先指定 80%，同日改成 70%），依序列與漲跌基準的最小、最大值縮放。價格平穩的標的會把小波動放大：2026-12-23 IB01.L 有一根 5 分鐘 K 收在 122.90（其餘 123.06–123.12），畫成整個可用高度的尖刺（IB01.L 同日稍後換成 VT）。這是 Yahoo 的原始資料，不要過濾。
+- 兩版依畫面顯示的代號選圖。`TWII` 用 Yahoo `^TWII` 現貨，`TWII 夜` 用 TAIFEX 台指期近月 1 分 K。只有 normalizer 決定日夜盤切換，圖表不另判時段。
+  - 每次刷新先向 `getQuoteList` 取夜盤清單。跳過 `-P` 現貨，取第一筆期貨的 `SymbolID`。只接受英數字與連字號。取得合法代碼才 POST 到 `getChartData1M`。桌面版用 `TAIFEX_CHART_<cid>` 傳給 Python。
+  - 時段從近月報價的 `CDate` 當天台北 15:00 到隔日 05:00。取 `Ticks` 第 1 欄時間與第 5 欄收盤價。早於 15:00 的時間算隔日。略過壞值與時段外的點。
+  - 用近月報價的 `CRefPrice` 畫虛線。若有 K 棒且 `CLastPrice` 為正，就補上這筆成交價。時間用同筆報價的 `CTime`，缺值用最後一根 K。終點限制在最後一根 K 與收盤之間。
+  - 抓取失敗、回傳代碼不符、日期無效或補點後不足兩點時，只略過夜盤圖。現貨與期貨的漲跌基準不同，不能互相代用。
 - 加密幣與匯率在 Yahoo 的時段是 UTC 00:00 起 24 小時，與漲跌同基準。2026-12-23 使用者決定維持，不改成滾動 24 小時：那要每次多抓兩天的資料。Yahoo 網頁版的加密幣圖是滾動 24 小時，TradingView 則是 UTC 日切。
 - 點擊開報價頁（`quoteUrl`）：TWSE 為主來源的開 `tw.stock.yahoo.com/quote/<代碼>`，其餘開 `finance.yahoo.com/quote/<代碼>/`（不帶結尾斜線會 301）。
   - 桌面版用 `uebersicht` 模組的 `run` 執行 `open '<url>'`。需要 Übersicht 偏好設定的「Enable interaction」，預設是開的（說明文字是「不想讓 widget 可點時才關掉」）。
-- 環境變數因此變大：2026-12-23 上午 12 份 5m 快取合計約 91KB，live 與快取各 export 一份給 `python3`，約 180KB。UTC 日末加密幣與匯率點數最多（約 288 點），估計不超過 400KB；macOS 的 `ARG_MAX` 是 1MB。增加 Yahoo 標的或拉長 range 前先估算。
+- 環境變數因此變大：2026-12-23 上午 12 份 5m 快取合計約 91KB，live 與快取各 export 一份給 `python3`，約 180KB。UTC 日末加密幣與匯率點數最多（約 288 點），估計 Yahoo 合計不超過 400KB。夜盤 1 分 K 樣本 58 根約 9KB。整晚約 840 根，按比例保守估計約 130KB，只傳一份。兩者合計約 530KB，另需預留其他環境變數與指令參數的空間。macOS 的 `ARG_MAX` 是 1MB。增加 Yahoo 標的或拉長 range 前先估算。
 
 ## Scriptable 版（iPhone）
 
@@ -167,7 +171,7 @@ TWII 現貨 13:30 收盤，夜盤（15:00–隔日 05:00）只有期貨在交易
 - 數字格式化用字串＋`BigInt` 模擬 Python `Decimal`（中間運算 28 位、ROUND_HALF_EVEN，最後 quantize 用 ROUND_HALF_UP）。不要改成 `toFixed`：`(1.005).toFixed(2)` 是 `1.00`，Python 是 `1.01`。
 - 快取放在 `FileManager.local().documentsDirectory()/stock-widget/`。不放 `cacheDirectory()`，因為 iOS 會清掉它。
 - 跟 Übersicht 版刻意不同的地方：
-  - 17 個請求並行送出。
+  - 第一批 17 個請求並行送出。全部完成後，有合法近月代碼才送第 18 個請求，沿用 `fetchRequest` 的 6 秒總逾時。載入器下載程式另算 1 個請求。
   - 底部顯示「更新於 HH:mm」：iOS 決定什麼時候刷新，不保證 15 分鐘一次。
   - medium 不顯示漲跌值。
   - 在 Scriptable App 內手動執行時預覽 large，與主畫面實際使用的尺寸相同。
@@ -225,4 +229,12 @@ TWII 現貨 13:30 收盤，夜盤（15:00–隔日 05:00）只有期貨在交易
 - 第二個 regex 抽出 `quoteUrl`、`shellQuote`、`splitOutput`、`chartGeometry`、`BASELINE_STYLE`，放進 `vm` 執行。這段要留在 `export const command` 與 `renderChart` 之間，前後各一個空行，而且不能含 JSX（Node 不能直接 import `index.jsx`）。
 - `renderChart` 是 JSX、測試跑不了，所以昨收線的樣式抽成 `BASELINE_STYLE`，測試再對 `renderChart` 原始碼做文字比對：只能有一條 `<line x1="0" x2="150" y1={baselineY} y2={baselineY} {...BASELINE_STYLE} />`，順序是 polygon、line、polyline。改這行的寫法，測試就會失敗。
 
+其他結構依賴：
+
+- `renderQuote` 在 `return (` 之前的選圖程式碼，會被 `/const renderQuote = \(quote, charts\) => \{([\s\S]*?)\n    return \(/` 抽出，放進只有 `QUOTE_DEFS`、`quoteUrl` 的 `vm` 執行。這段用到其他識別字（例如 `run`）測試就會失敗。
+- Bash 測試把 `const COLUMN_SIZE` 到 `export const command` 整段放進 `vm` 求出 `liveScript`，這段不能含 JSX 或 import。
+- Bash 測試的假 `curl` 用 `*getQuoteList)`、`*getChartData1M)` 比對整串參數的結尾，所以 URL 要是 curl 的最後一個參數。
+
 測試接著用 `python3 -c <抽出來的腳本>` 搭配手工構造的環境變數，斷言印出的 JSON。注意原始碼是 JS template literal，所以測試裡會把 `\\\\` 還原為 `\\`，寫新測試時請記得這點。
+
+夜盤折線的測資與預期值放在 [stock-widget/night-chart-cases.mjs](stock-widget/night-chart-cases.mjs)，兩份測試共用，並用 `inUtc` 在 UTC 時區下執行：本機是台北時區時，拿掉 `+08:00` 的錯誤也要測得出來。副檔名 `.mjs` 不符合 Übersicht 的 widget 規則（只認 `.js`／`.jsx`／`.coffee`），所以放在 `stock-widget/` 也不會被當成 widget。

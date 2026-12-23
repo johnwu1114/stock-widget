@@ -52,7 +52,8 @@ const KRAKEN_FETCH_EXPORTS = KRAKEN_CODES.map(
     (code, index) => `export KRAKEN_JSON_${index}="$(fetch_kraken ${JSON.stringify(code)})"`,
 ).join("\n");
 const TAIFEX_NIGHT_FETCH_EXPORTS = TAIFEX_NIGHT_CIDS.map(
-    (cid) => `export TAIFEX_NIGHT_${cid}="$(fetch_taifex_night ${JSON.stringify(cid)})"`,
+    (cid) => `export TAIFEX_NIGHT_${cid}="$(fetch_taifex_night ${JSON.stringify(cid)})"
+export TAIFEX_CHART_${cid}="$(fetch_taifex_chart "TAIFEX_NIGHT_${cid}")"`,
 ).join("\n");
 const LIVE_PLACEHOLDER_JSON = JSON.stringify({ updatedAt: "", quotes: LIVE_PLACEHOLDER_QUOTES });
 
@@ -61,6 +62,8 @@ const PYTHON_CHART_SCRIPT = `
 import json
 import math
 import os
+import re
+from datetime import datetime, timedelta, timezone
 
 def chart_number(value):
     if isinstance(value, bool):
@@ -130,12 +133,70 @@ def chart_series(index):
         return {"start": start, "end": end, "times": times, "points": points,
                 "baseline": chart_number(meta.get("chartPreviousClose"))}
 
+# 午夜後仍屬同一場夜盤。以開盤為原點，換算成經過的秒數。
+def night_time(value, start):
+    if not isinstance(value, str) or not re.fullmatch("[0-9]{6}", value):
+        return None
+    hour, minute, second = int(value[:2]), int(value[2:4]), int(value[4:])
+    if hour >= 24 or minute >= 60 or second >= 60:
+        return None
+    return start + (hour - 15) % 24 * 3600 + minute * 60 + second
+
+# 限定十進位，避免 Python 接受底線、JS 接受十六進位。
+def night_price(value):
+    if isinstance(value, str) and not re.fullmatch("[+-]?(?:[0-9]+(?:[.][0-9]*)?|[.][0-9]+)(?:[eE][+-]?[0-9]+)?", value.strip()):
+        return None
+    return chart_number(value)
+
+def night_chart_series(cid):
+    try:
+        quotes = json.loads(os.environ[f"TAIFEX_NIGHT_{cid}"])["RtData"]["QuoteList"]
+        entry = next(q for q in quotes if isinstance(q, dict) and not str(q.get("SymbolID")).endswith("-P"))
+        symbol = entry.get("SymbolID")
+        if not isinstance(symbol, str) or not re.fullmatch("[A-Za-z0-9-]+", symbol):
+            return None
+        payload = json.loads(os.environ[f"TAIFEX_CHART_{cid}"])
+        data = payload["RtData"]
+        if payload.get("RtCode", "0") != "0" or data.get("SymbolID", symbol) != symbol:
+            return None
+        date = entry["CDate"]
+        if not isinstance(date, str) or not re.fullmatch("[0-9]{8}", date):
+            return None
+        day = datetime.strptime(date, "%Y%m%d")
+        start = int(day.replace(hour=15, tzinfo=timezone(timedelta(hours=8))).timestamp())
+        end = start + 14 * 3600
+        times, points = [], []
+        for tick in data["Ticks"]:
+            if not isinstance(tick, list) or len(tick) < 5:
+                continue
+            t = night_time(tick[0], start)
+            close = night_price(tick[4])
+            if t is not None and start <= t <= end and close is not None:
+                times.append(t)
+                points.append(close)
+        price = night_price(entry.get("CLastPrice"))
+        if times and price is not None and price > 0:
+            t = night_time(entry.get("CTime"), start)
+            times.append(min(end, max(times[-1], t if t is not None else times[-1])))
+            points.append(price)
+        if len(points) < 2:
+            return None
+        return {"start": start, "end": end, "times": times, "points": points,
+                "baseline": night_price(entry.get("CRefPrice"))}
+    except Exception:
+        # 夜盤資料異常時保留其他標的的折線。
+        return None
+
 try:
     defs = json.loads(os.environ["QUOTE_DEFS_JSON"])
     codes = json.loads(os.environ["YAHOO_CODES_JSON"])
     indices = {code: index for index, code in enumerate(codes)}
     charts = {}
     for quote_def in defs:
+        if quote_def.get("nightSymbol") and quote_def.get("nightFutures"):
+            night = night_chart_series(quote_def["nightFutures"])
+            if night:
+                charts[quote_def["nightSymbol"]] = night
         source = quote_def if quote_def["source"] == "yahoo" else quote_def.get("fallback")
         if not source or source["source"] != "yahoo" or source["code"] not in indices:
             continue
@@ -604,6 +665,29 @@ fetch_taifex_night() {
     "https://mis.taifex.com.tw/futures/api/getQuoteList" 2>/dev/null || return 0
 }
 
+# 完整解析清單再挑近月，避免 pipefail 因管線提早關閉而中止。
+fetch_taifex_chart() {
+  local symbol payload
+  symbol=$(python3 - "$1" <<'PY'
+import json, os, re, sys
+quotes = json.loads(os.environ[sys.argv[1]])["RtData"]["QuoteList"]
+for entry in quotes:
+    if not isinstance(entry, dict) or str(entry.get("SymbolID")).endswith("-P"):
+        continue
+    symbol = entry.get("SymbolID")
+    if isinstance(symbol, str) and re.fullmatch("[A-Za-z0-9-]+", symbol):
+        print(symbol)
+    break
+PY
+  ) || return 0
+  [ -n "$symbol" ] || return 0
+  payload=$(curl -sf --connect-timeout 3 --max-time 6 \
+    -H 'Content-Type: application/json' \
+    -d '{"SymbolID":"'"$symbol"'"}' \
+    "https://mis.taifex.com.tw/futures/api/getChartData1M" 2>/dev/null) || return 0
+  printf '%s' "$payload"
+}
+
 TWSE_STOCK_CODES=${JSON.stringify(TWSE_STOCK_REQUEST_CODES.join("|"))}
 TWSE_INDEX_CODES=${JSON.stringify(TWSE_INDEX_CODES.join("|"))}
 LIVE_PLACEHOLDER_JSON=${JSON.stringify(LIVE_PLACEHOLDER_JSON)}
@@ -724,8 +808,7 @@ const renderQuote = (quote, charts) => {
     const def = QUOTE_DEFS.find((item) => item.symbol === quote.symbol || item.nightSymbol === quote.symbol);
     const available = def && quote.price !== "--";
     const url = available ? quoteUrl(def) : null;
-    // 夜盤仍開 TWII 報價頁，但現貨折線不適用於期貨。
-    const series = available && quote.symbol !== def.nightSymbol ? charts[def.symbol] : null;
+    const series = available ? charts[quote.symbol] : null;
     return (
         <div className={url ? "quote clickable" : "quote"} key={quote.symbol}
             onClick={url ? () => run(`open ${shellQuote(url)}`) : undefined}>

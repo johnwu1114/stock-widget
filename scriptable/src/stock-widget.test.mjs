@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import vm from "node:vm";
+import { inUtc, nightCases, nightInput } from "../../stock-widget/night-chart-cases.mjs";
 
 const require = createRequire(import.meta.url);
 const core = require("./stock-widget.js");
@@ -337,7 +338,7 @@ test("請求構造：每一筆 URL、method、header、body 與 bash curl 參數
     const bash = original.slice(original.indexOf("const liveScript = `"), original.indexOf("const liveCommand = `"));
     const ua = bash.match(/BROWSER_USER_AGENT="([^"]+)"/)[1];
     const timeoutPairs = [...bash.matchAll(/--connect-timeout (\d+) --max-time (\d+)/g)];
-    assert.equal(timeoutPairs.length, 5);
+    assert.equal(timeoutPairs.length, 6);
     const yahooURL = bash.match(/fetch_url "(https:\/\/[^"\n]+)"/)[1];
     assert.ok(yahooURL.endsWith("$encoded?interval=5m&range=1d"));
     const krakenURL = bash.match(/"(https:\/\/api\.kraken[^"\n]+)"/)[1];
@@ -514,7 +515,8 @@ function makeRuntime({ family = "medium", parameter = "", runsInWidget = true, f
 function fixtureResponder(request) {
     if (request.url.includes("query1.finance")) return yahooPayload(100, 99, [99, 101, 98]);
     if (request.url.includes("api.kraken")) return krakenPayload("81450.10000", "81500.90000");
-    if (request.url.includes("mis.taifex")) return taifexNightPayload("20261002");
+    if (request.url.endsWith("/getChartData1M")) return nightInput().taifexChart.TXF;
+    if (request.url.endsWith("/getQuoteList")) return nightInput().taifex.TXF;
     if (request.url.includes("tse_t00")) return twseIndexPayload("20261002");
     return JSON.stringify({ msgArray: [{ c: "009816", z: "-", trade: { z: "13.05" }, y: "13.5" }] });
 }
@@ -585,12 +587,55 @@ function quoteCells(widget) {
 // 每格第 1 個子 stack 是代號列，代號列的第 1 個元素是三角形的固定寬度框。
 const symbolOf = (cell) => cell.children.find((child) => child.children).children[1].text;
 
-test("背景折線：夜盤、佔位與缺少序列的報價不畫圖", () => {
+for (const [label, options, expected] of nightCases) {
+    test(`夜盤折線：${label}`, () => {
+        assert.deepStrictEqual(inUtc(() => core.nightChartSeries(TWII_DEF, nightInput(options))), expected);
+    });
+}
+
+const chartUrl = "https://mis.taifex.com.tw/futures/api/getChartData1M";
+
+test("手機抓取：第一批全部完成後才送近月分 K，分 K 失敗仍保留夜盤報價與其他圖", async () => {
+    let release;
+    const wait = new Promise((resolve) => { release = resolve; });
+    const runtime = makeRuntime({ responder: async (request) => {
+        if (request.url.includes("/VALU.L?")) await wait;
+        if (request.url === chartUrl) throw new Error("逾時");
+        return fixtureResponder(request);
+    } });
+    const pending = runtime.api.main(NIGHT_NOW);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(runtime.requests.length, 17);
+    assert.equal(runtime.state.active, 1);
+    release();
+    const { widget, output } = await pending;
+    assert.equal(runtime.requests.length, 18);
+    assert.equal(runtime.requests.at(-1).url, chartUrl);
+    assert.deepStrictEqual(JSON.parse(output).quotes.find((q) => q.symbol === "TWII 夜"), NIGHT_QUOTE);
+    const cells = quoteCells(widget);
+    assert.equal(cells.find((cell) => symbolOf(cell) === "TWII 夜").backgroundImage, undefined);
+    assert.equal(cells.filter((cell) => cell.backgroundImage).length, 11);
+});
+
+test("手機抓取：近月代碼空白、非法或清單損壞就略過分 K", async () => {
+    for (const list of ["", "{", '{"RtData":{"QuoteList":{}}}', ...["", "TXF!", "TXF\n", null, 123].map((SymbolID) =>
+        nightInput({ quote: { SymbolID } }).taifex.TXF)]) {
+        const runtime = makeRuntime({ responder: (request) => request.url.endsWith("/getQuoteList") ? list : fixtureResponder(request) });
+        const { widget } = await runtime.api.main(NIGHT_NOW);
+        assert.equal(runtime.requests.length, 17);
+        assert.ok(quoteCells(widget)[0].backgroundImage);
+    }
+});
+
+test("背景折線：現貨與夜盤依顯示代號選圖，佔位與缺圖不畫", () => {
     const { api } = makeRuntime();
     const charts = { TWII: { start: 86400, end: 172800, times: [90000, 90000], points: [10, 11], baseline: 9 } };
     const cell = (quote, data) => quoteCells(api.createWidget(JSON.stringify([quote]), "large", "", "", DAY_NOW, data))[0];
     assert.ok(cell(SPOT_QUOTE, charts).backgroundImage);
     assert.equal(cell(NIGHT_QUOTE, charts).backgroundImage, undefined);
+    const night = { "TWII 夜": charts.TWII };
+    assert.ok(cell(NIGHT_QUOTE, night).backgroundImage);
+    assert.equal(cell(SPOT_QUOTE, night).backgroundImage, undefined);
     assert.equal(cell({ ...SPOT_QUOTE, price: "--" }, charts).backgroundImage, undefined);
     assert.equal(cell({ ...SPOT_QUOTE, price: "--" }, charts).url, undefined);
     assert.equal(cell(SPOT_QUOTE).backgroundImage, undefined);
@@ -603,7 +648,10 @@ test("UI 冒煙：small／medium／large 完整 main、欄位、顏色、時間�
             const result = await runtime.api.main(NIGHT_NOW);
             assert.equal(runtime.state.completed, 1);
             assert.equal(runtime.state.preview, 0);
-            assert.equal(runtime.state.peak, 17, "所有請求必須同時開始");
+            assert.equal(runtime.state.peak, 17, "第一批請求必須同時開始");
+            assert.equal(runtime.requests.length, 18);
+            assert.equal(runtime.requests.at(-1).url, chartUrl);
+            assert.ok(![...runtime.files.values()].includes(nightInput().taifexChart.TXF));
             assert.equal(runtime.state.widget, result.widget);
             assert.equal(result.widget.refreshAfterDate.getTime(), NIGHT_NOW.getTime() + 900000);
             assert.equal(runtime.files.get("/documents/stock-widget/final.json"), result.output);
@@ -613,7 +661,7 @@ test("UI 冒煙：small／medium／large 完整 main、欄位、顏色、時間�
             assert.equal(runtime.files.get("/documents/stock-widget/last-success.txt"), NIGHT_NOW.toISOString());
             const shown = runtime.texts.map((element) => element.text);
             assert.ok(shown.includes("更新於 21:00"));
-            assert.equal(core.SCRIPT_VERSION, "v14");
+            assert.equal(core.SCRIPT_VERSION, "v15");
             assert.ok(shown.includes(core.SCRIPT_VERSION), "左下角要顯示版本，才分得出手機上跑的是哪一版");
             assert.equal(shown.includes("VALU.L"), family !== "small" || parameter === "left");
             assert.equal(shown.includes("USD/TWD"), family !== "small" || parameter !== "left");
@@ -637,17 +685,13 @@ test("UI 冒煙：small／medium／large 完整 main、欄位、顏色、時間�
                 assert.equal(cell.url, family === "small" ? undefined : core.quoteUrl(def), symbol);
                 const quote = quotes.find((quote) => quote.symbol === symbol);
                 assert.deepStrictEqual(Object.keys(quote).sort(), ["change", "changePct", "direction", "price", "symbol"]);
-                if (symbol === def.nightSymbol) {
-                    assert.equal(cell.backgroundImage, undefined);
-                } else {
-                    const image = cell.backgroundImage;
-                    assert.ok(image, symbol);
-                    assert.equal(image.size.width, 150);
-                    assert.equal(image.size.height, family === "large" ? 42 : 22);
-                    assert.equal(image.layers.at(-1).segments.length, 4);
-                    const tone = quote.direction === "up" ? "3ddc69" : "ff513f";
-                    assert.deepStrictEqual(image.layers.map((layer) => layer.color.hex), [tone, "ffffff", tone], symbol);
-                }
+                const image = cell.backgroundImage;
+                assert.ok(image, symbol);
+                assert.equal(image.size.width, 150);
+                assert.equal(image.size.height, family === "large" ? 42 : 22);
+                assert.equal(image.layers.at(-1).segments.length, symbol === def.nightSymbol ? 3 : 4);
+                const tone = quote.direction === "up" ? "3ddc69" : "ff513f";
+                assert.deepStrictEqual(image.layers.map((layer) => layer.color.hex), [tone, "ffffff", tone], symbol);
                 const arrow = quote.direction === "up" ? "▲" : "▼";
                 const rows = cell.children.filter((child) => child.children);
                 assert.equal(rows.length, 2);
@@ -683,7 +727,10 @@ test("UI 冒煙：small／medium／large 完整 main、欄位、顏色、時間�
             if (family === "large") assert.equal(grid.children.at(-1).spacer, null, "large 最後一列後面要有彈性 spacer，底部時間才不會貼著最後一列");
             for (const request of runtime.requests) {
                 assert.equal(request.timeoutInterval, 6);
-                const spec = core.buildRequests().find((spec) => spec.url === request.url);
+                const spec = request.url === chartUrl ? {
+                    method: "POST", headers: { "Content-Type": "application/json" },
+                    body: '{"SymbolID":"TXFJ6-M"}', followRedirects: false,
+                } : core.buildRequests().find((spec) => spec.url === request.url);
                 assert.equal(request.method, spec.method);
                 assert.deepStrictEqual(JSON.parse(JSON.stringify(request.headers)), spec.headers);
                 assert.equal(request.body ?? null, spec.body);
@@ -843,7 +890,7 @@ test("經 loader.js 載入：下載真正的 stock-widget.js、存檔，完整�
         assert.equal(submissions, 1, label);
         assert.equal(runtime.state.widget, runtime.widgets[0], label);
         assert.equal(runtime.widgets.length, 1, label);
-        assert.equal(runtime.requests.length, 18, label);
+        assert.equal(runtime.requests.length, 19, label);
         assert.ok(runtime.requests[0].url.startsWith("https://raw.githubusercontent.com/"), label);
         assert.equal(runtime.files.get(LOADER_CACHE), script, label);
         assert.ok(shown.includes("VALU.L"), `${label}：small 參數 left 要顯示左欄`);

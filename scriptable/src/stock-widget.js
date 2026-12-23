@@ -3,7 +3,7 @@
 const COLUMN_SIZE = 6;
 const REFRESH_INTERVAL = 900000;
 // 顯示在 widget 左下角。改版面或行為就遞增：手機上跑的是不是新版，看截圖就分得出來。
-const SCRIPT_VERSION = "v14";
+const SCRIPT_VERSION = "v15";
 const QUOTE_DEFS = [
     { symbol: "VALU.L", source: "yahoo", code: "VALU.L" },
     { symbol: "USSC.L", source: "yahoo", code: "USSC.L" },
@@ -320,7 +320,71 @@ function isTwseDayHours(now) {
 
 function findTaifexNearMonth(payload) {
     const parsed = loadJSON(payload);
-    return (parsed?.RtData?.QuoteList || []).find((entry) => entry && typeof entry === "object" && !Array.isArray(entry) && !String(entry.SymbolID || "").endsWith("-P")) || null;
+    const quotes = parsed?.RtData?.QuoteList;
+    if (!Array.isArray(quotes)) return null;
+    return quotes.find((entry) => entry && typeof entry === "object" && !Array.isArray(entry)
+        && !(typeof entry.SymbolID === "string" && entry.SymbolID.endsWith("-P"))) || null;
+}
+
+function nightSymbolId(entry) {
+    const id = entry?.SymbolID;
+    return typeof id === "string" && /^[A-Za-z0-9-]+$/.test(id) ? id : null;
+}
+
+// 午夜後仍屬同一場夜盤。以開盤為原點，換算成經過的秒數。
+function nightTime(value, start) {
+    if (typeof value !== "string" || !/^[0-9]{6}$/.test(value)) return null;
+    const hour = Number(value.slice(0, 2));
+    const minute = Number(value.slice(2, 4));
+    const second = Number(value.slice(4));
+    if (hour >= 24 || minute >= 60 || second >= 60) return null;
+    return start + ((hour + 24 - 15) % 24) * 3600 + minute * 60 + second;
+}
+
+// 限定十進位，避免 Python 接受底線、JS 接受十六進位。
+function nightPrice(value) {
+    if (typeof value === "string" && !/^[+-]?(?:[0-9]+(?:[.][0-9]*)?|[.][0-9]+)(?:[eE][+-]?[0-9]+)?$/.test(value.trim())) return null;
+    return chartNumber(value);
+}
+
+function nightChartSeries(def, input) {
+    const cid = def.nightFutures;
+    const entry = findTaifexNearMonth(input.taifex?.[cid]);
+    const id = nightSymbolId(entry);
+    if (!id) return null;
+    let payload;
+    try { payload = JSON.parse(input.taifexChart?.[cid]); } catch (_) { return null; }
+    const data = payload?.RtData;
+    if (!Array.isArray(data?.Ticks) || (payload.RtCode !== undefined && payload.RtCode !== "0")) return null;
+    if (data.SymbolID !== undefined && data.SymbolID !== id) return null;
+
+    const date = entry.CDate;
+    if (typeof date !== "string" || !/^[0-9]{8}$/.test(date) || date.startsWith("0000")) return null;
+    const day = date.slice(0, 4) + "-" + date.slice(4, 6) + "-" + date.slice(6);
+    const open = new Date(day + "T15:00:00+08:00");
+    // 轉回日期檢查，避免 2 月 30 日被自動進位到 3 月。
+    if (!Number.isFinite(open.getTime()) || open.toISOString().slice(0, 10) !== day) return null;
+    const start = open.getTime() / 1000;
+    const end = start + 14 * 3600;
+    const times = [], points = [];
+    for (const tick of data.Ticks) {
+        if (!Array.isArray(tick) || tick.length < 5) continue;
+        const time = nightTime(tick[0], start);
+        const close = nightPrice(tick[4]);
+        if (time !== null && time >= start && time <= end && close !== null) {
+            times.push(time);
+            points.push(close);
+        }
+    }
+    const price = nightPrice(entry.CLastPrice);
+    if (times.length && price > 0) {
+        const lastBar = times[times.length - 1];
+        const time = nightTime(entry.CTime, start) ?? lastBar;
+        times.push(Math.min(end, Math.max(lastBar, time)));
+        points.push(price);
+    }
+    if (points.length < 2) return null;
+    return { start, end, times, points, baseline: nightPrice(entry.CRefPrice) };
 }
 
 function parseTaifexNight(def, payload, spotDate, now) {
@@ -443,7 +507,7 @@ async function fetchRequest(spec) {
 
 async function collect(store, defs = QUOTE_DEFS) {
     const specs = buildRequests(defs);
-    const input = { yahoo: {}, yahooCache: {}, kraken: {}, taifex: {}, finalCache: store.read("final.json") };
+    const input = { yahoo: {}, yahooCache: {}, kraken: {}, taifex: {}, taifexChart: {}, finalCache: store.read("final.json") };
     // 必須在任何 fetch／快取寫入之前，先讀上一次 Yahoo 快取。
     for (const code of sourceCodes(defs).yahoo || []) input.yahooCache[code] = store.read(`${cacheKey(`yahoo-${code}`)}.txt`);
     const payloads = await Promise.all(specs.map((spec) => fetchRequest(spec)));
@@ -457,6 +521,16 @@ async function collect(store, defs = QUOTE_DEFS) {
         else if (spec.source === "twse_stock") input.twseStocks = payload;
         else if (spec.source === "twse_index") input.twseIndex = payload;
     });
+    // 第一批完成後才知道近月代碼。沿用報價請求的標頭與逾時，不快取分 K。
+    for (const spec of specs) {
+        if (spec.source !== "taifex") continue;
+        const id = nightSymbolId(findTaifexNearMonth(input.taifex[spec.code]));
+        if (!id) continue;
+        input.taifexChart[spec.code] = await fetchRequest({
+            ...spec, url: "https://mis.taifex.com.tw/futures/api/getChartData1M",
+            body: JSON.stringify({ SymbolID: id }),
+        });
+    }
     return input;
 }
 
@@ -574,8 +648,8 @@ function addQuoteCell(row, quote, family, symbolSize, numberSize, charts) {
             const url = quoteUrl(def);
             if (url) cell.url = url;
         }
-        const series = charts[def.symbol];
-        if (series && quote.symbol !== def.nightSymbol) {
+        const series = charts[quote.symbol];
+        if (series) {
             // 背景圖只是裝飾：繪圖失敗就不畫，不能讓整片 widget 掉進 main 的 catch 變成全部 `--`。
             try { cell.backgroundImage = drawChart(series, color, 150, large ? 42 : 22); } catch (_) { /* 略過該格背景 */ }
         }
@@ -682,6 +756,9 @@ async function main(now = new Date()) {
     const charts = {};
     for (const def of QUOTE_DEFS) {
         try { charts[def.symbol] = chartSeries(def, input); } catch (_) { /* 序列異常只略過該格背景 */ }
+        if (def.nightSymbol) {
+            try { charts[def.nightSymbol] = nightChartSeries(def, input); } catch (_) { /* 夜盤異常不影響現貨 */ }
+        }
     }
     const result = normalize(input, now);
     if (result.writeFinal) store.write("final.json", result.output);
@@ -701,7 +778,7 @@ async function main(now = new Date()) {
 
 module.exports = {
     QUOTE_DEFS, COLUMN_SIZE, REFRESH_INTERVAL, SCRIPT_VERSION, LIVE_PLACEHOLDER_QUOTES, sourceCodes, buildRequests,
-    yahooCode, quoteUrl, chartNumber, chartSeries,
+    yahooCode, quoteUrl, chartNumber, chartSeries, nightChartSeries,
     decimal, formatNum, formatChange, formatPct, buildQuote, loadJSON, isYahooPayloadUsable,
     shouldCacheYahoo, parseYahoo, parseKraken, findTwseEntry, parseTwseStock, findTaifexNearMonth,
     taipeiParts, isTwseDayHours, parseTaifexNight, parseTwseIndex, normalize, cacheKey,

@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { inUtc, nightCases, nightInput } from "./night-chart-cases.mjs";
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import vm from "node:vm";
@@ -120,7 +123,7 @@ const emptyQuotePayload = (price, previousClose) => JSON.stringify({
     chart: { result: [{ meta: { symbol: "GC=F", regularMarketPrice: price, chartPreviousClose: previousClose }, indicators: { quote: [{}] } }], error: null },
 });
 
-function runCharts({ yahoo = {}, yahooCache = {} }, defs = iphone.QUOTE_DEFS) {
+function runCharts({ yahoo = {}, yahooCache = {}, taifex = {}, taifexChart = {} }, defs = iphone.QUOTE_DEFS) {
     const codes = iphone.sourceCodes(defs).yahoo || [];
     const env = {
         ...process.env,
@@ -131,6 +134,11 @@ function runCharts({ yahoo = {}, yahooCache = {} }, defs = iphone.QUOTE_DEFS) {
         env[`YAHOO_JSON_${index}`] = yahoo[code] || "";
         env[`YAHOO_JSON_CACHE_${index}`] = yahooCache[code] || "";
     });
+    for (const { nightFutures: cid } of defs) {
+        if (!cid) continue;
+        env[`TAIFEX_NIGHT_${cid}`] = taifex[cid] || "";
+        env[`TAIFEX_CHART_${cid}`] = taifexChart[cid] || "";
+    }
     const result = spawnSync("python3", ["-c", chartScript], { env, encoding: "utf8" });
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stderr, "");
@@ -233,6 +241,85 @@ test("折線時段無效或未涵蓋最後有效 K 棒時退回 UTC 日", () => 
             start: 86400, end: 172800, times: [90000, 172800], points: [12, 15], baseline: null,
         }, def.symbol);
         assert.deepEqual(charts[def.symbol], iphone.chartSeries(def, { yahoo }), def.symbol);
+    }
+});
+
+for (const [label, options, expected] of nightCases) {
+    test(`夜盤折線對拍：${label}`, () => {
+        const input = { ...nightInput(options), yahoo: { "^TWII": yahooPayload(102, 100, [101]) } };
+        const def = iphone.QUOTE_DEFS.find((item) => item.nightSymbol);
+        const [charts, mobile] = inUtc(() => [runCharts(input), iphone.nightChartSeries(def, input)]);
+        assert.deepEqual(charts.TWII.points, [101, 102]);
+        assert.deepEqual(charts[def.nightSymbol] ?? null, expected);
+        assert.deepEqual(charts[def.nightSymbol] ?? null, mobile);
+    });
+}
+
+test("桌面選圖：實際顯示的代號決定現貨或夜盤，缺圖時不混用", () => {
+    // 執行 renderQuote 在 JSX 前的選圖邏輯。
+    const body = source.match(/const renderQuote = \(quote, charts\) => \{([\s\S]*?)\n    return \(/)[1];
+    const select = vm.runInNewContext(`(quote, charts) => { ${body}\n return series; }`, { QUOTE_DEFS: iphone.QUOTE_DEFS, quoteUrl });
+    const charts = { TWII: "現貨", "TWII 夜": "期貨" };
+    assert.equal(select({ symbol: "TWII", price: "100" }, charts), "現貨");
+    assert.equal(select({ symbol: "TWII 夜", price: "105" }, charts), "期貨");
+    assert.ok(!select({ symbol: "TWII 夜", price: "105" }, { TWII: "現貨" }));
+    assert.ok(!select({ symbol: "TWII 夜", price: "--" }, charts));
+    assert.match(source, /\{renderChart\(series, quote\.direction\)\}/);
+});
+
+test("Bash：只用合法近月代碼抓分 K，抽不到或抓取失敗仍印報價與現貨折線", () => {
+    const setup = source.slice(source.indexOf("const COLUMN_SIZE"), source.indexOf("export const command"));
+    const command = vm.runInNewContext(setup + "\nliveScript");
+    assert.match(command, /^set -euo pipefail/);
+    assert.doesNotMatch(command, /\bhead\b/);
+    const mock = `
+curl() {
+    case "$*" in
+        *getQuoteList) printf '%s' "$LIST" ;;
+        *getChartData1M)
+            printf '%s\\n' "$@" > "$HOME/request"
+            printf '%s' "$CHART"
+            return "$STATUS" ;;
+        *query1.finance*) printf '%s' "$YAHOO" ;;
+        *) return 1 ;;
+    esac
+}
+`;
+    const sample = nightInput();
+    for (const [list, requested, status] of [
+        [sample.taifex.TXF, true, 0], [sample.taifex.TXF, true, 28],
+        ['{"RtData":{"QuoteList":[{"SymbolID":"TXF-P"}]}}', false, 0],
+        [nightInput({ quote: { SymbolID: "TXF;!" } }).taifex.TXF, false, 0],
+        [nightInput({ quote: { SymbolID: "" } }).taifex.TXF, false, 0],
+        ["   ", false, 0], ["{", false, 0],
+    ]) {
+        const home = mkdtempSync(join(tmpdir(), "twii-"));
+        try {
+            const result = spawnSync("/bin/bash", [], {
+                input: mock + command, encoding: "utf8",
+                env: { ...process.env, HOME: home, LIST: list, CHART: sample.taifexChart.TXF, STATUS: String(status),
+                    YAHOO: yahooPayload(102, 100, [101]), TAIPEI_NOW: "2026-10-02T21:00:00+08:00" },
+            });
+            assert.equal(result.status, 0, result.stderr);
+            const { quoteJson, charts } = splitOutput(result.stdout);
+            const quotes = JSON.parse(quoteJson).quotes;
+            assert.equal(quotes.length, 12);
+            assert.equal(quotes[0].price, "102.00");
+            assert.deepEqual([...charts.TWII.points], [101, 102]);
+            assert.equal(Boolean(charts["TWII 夜"]), requested && status === 0);
+            const request = join(home, "request");
+            if (requested) {
+                assert.ok(quotes.some((q) => q.symbol === "TWII 夜" && q.price === "49,346"));
+                assert.deepEqual(readFileSync(request, "utf8").trim().split("\n"), [
+                    "-sf", "--connect-timeout", "3", "--max-time", "6", "-H", "Content-Type: application/json",
+                    "-d", '{"SymbolID":"TXFJ6-M"}', "https://mis.taifex.com.tw/futures/api/getChartData1M",
+                ]);
+            } else {
+                assert.throws(() => readFileSync(request), { code: "ENOENT" });
+            }
+        } finally {
+            rmSync(home, { recursive: true, force: true });
+        }
     }
 });
 
