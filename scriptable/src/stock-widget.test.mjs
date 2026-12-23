@@ -100,7 +100,7 @@ test("報價頁：逐檔使用 Yahoo 代碼、對應站台與正確的網址編�
         "USSC.L": "https://finance.yahoo.com/quote/USSC.L/",
         AVDV: "https://finance.yahoo.com/quote/AVDV/",
         AVES: "https://finance.yahoo.com/quote/AVES/",
-        "IB01.L": "https://finance.yahoo.com/quote/IB01.L/",
+        VT: "https://finance.yahoo.com/quote/VT/",
         "S&P500": "https://finance.yahoo.com/quote/%5EGSPC/",
         TWII: "https://tw.stock.yahoo.com/quote/%5ETWII",
         "009816.TW": "https://tw.stock.yahoo.com/quote/009816.TW",
@@ -613,7 +613,7 @@ test("UI 冒煙：small／medium／large 完整 main、欄位、顏色、時間�
             assert.equal(runtime.files.get("/documents/stock-widget/last-success.txt"), NIGHT_NOW.toISOString());
             const shown = runtime.texts.map((element) => element.text);
             assert.ok(shown.includes("更新於 21:00"));
-            assert.equal(core.SCRIPT_VERSION, "v12");
+            assert.equal(core.SCRIPT_VERSION, "v13");
             assert.ok(shown.includes(core.SCRIPT_VERSION), "左下角要顯示版本，才分得出手機上跑的是哪一版");
             assert.equal(shown.includes("VALU.L"), family !== "small" || parameter === "left");
             assert.equal(shown.includes("USD/TWD"), family !== "small" || parameter !== "left");

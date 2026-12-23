@@ -158,7 +158,7 @@ test("折線缺少時段時以最後有效 K 棒決定 UTC 日，成對過濾並
         "USSC.L": yahooPayload(15, 9, [12], [90000], 89000),
         AVDV: yahooPayload(15, 9, [12], [90000], 180000),
         AVES: yahooPayload(15, 9, [12], [90000], "NaN"),
-        "IB01.L": yahooPayload(15, 9, [12], []),
+        "VT": yahooPayload(15, 9, [12], []),
         "^GSPC": yahooPayload(15, 9, [null, 12], [90000, null]),
         "GC=F": yahooPayload("Infinity", 9, [12]),
     };
@@ -175,7 +175,7 @@ test("折線缺少時段時以最後有效 K 棒決定 UTC 日，成對過濾並
 });
 
 test("折線在最新價無效或 JSON 損壞時改讀快取，沒有可用資料就略過", () => {
-    const yahoo = { AVES: "{", AVDV: yahooPayload("Infinity", 20, [21]), "IB01.L": "429" };
+    const yahoo = { AVES: "{", AVDV: yahooPayload("Infinity", 20, [21]), "VT": "429" };
     const yahooCache = { AVES: yahooPayload(12, 10, [11]), AVDV: yahooPayload(32, 30, [31]) };
     assert.deepEqual(runCharts({ yahoo, yahooCache }), {
         AVES: { start: 86400, end: 172800, times: [90000, 90000], points: [11, 12], baseline: 10 },
@@ -200,14 +200,14 @@ test("折線依資料所屬時段畫滿前一晚，盤中依時間比例留白�
         AVES: yahooPayload(15, 9, [10, 12], [52200, 58050], 63900, session),
         "VALU.L": split([afternoon, morning]),
         "USSC.L": split([[afternoon, morning]]),
-        "IB01.L": split([[afternoon], morning, ...invalid]),
+        "VT": split([[afternoon], morning, ...invalid]),
         "GC=F": emptyQuotePayload(4500, 4490),
     };
     const charts = runCharts({ yahoo });
     const positions = (series) => chartGeometry(series).line.split(" ").map((pair) => Number(pair.split(",")[0]));
     assert.deepEqual(positions(charts.AVDV), [0, 150, 150]);
     assert.deepEqual(positions(charts.AVES), [0, 37.5, 75]);
-    for (const symbol of ["VALU.L", "USSC.L", "IB01.L"]) {
+    for (const symbol of ["VALU.L", "USSC.L", "VT"]) {
         assert.deepEqual(charts[symbol], {
             start: 90000, end: 106200, times: [90000, 96000, 99000, 106200], points: [10, 12, 13, 15], baseline: 0,
         }, symbol);

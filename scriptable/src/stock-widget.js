@@ -3,13 +3,13 @@
 const COLUMN_SIZE = 6;
 const REFRESH_INTERVAL = 900000;
 // 顯示在 widget 左下角。改版面或行為就遞增：手機上跑的是不是新版，看截圖就分得出來。
-const SCRIPT_VERSION = "v12";
+const SCRIPT_VERSION = "v13";
 const QUOTE_DEFS = [
     { symbol: "VALU.L", source: "yahoo", code: "VALU.L" },
     { symbol: "USSC.L", source: "yahoo", code: "USSC.L" },
     { symbol: "AVDV", source: "yahoo", code: "AVDV" },
     { symbol: "AVES", source: "yahoo", code: "AVES" },
-    { symbol: "IB01.L", source: "yahoo", code: "IB01.L" },
+    { symbol: "VT", source: "yahoo", code: "VT" },
     { symbol: "S&P500", source: "yahoo", code: "^GSPC", priceDigits: 0, changeDigits: 2 },
     { symbol: "TWII", source: "twse_index", code: "tse_t00.tw", nightFutures: "TXF", nightSymbol: "TWII 夜", priceDigits: 0, changeDigits: 2, fallback: { source: "yahoo", code: "^TWII" } },
     { symbol: "009816.TW", source: "twse_stock", code: "009816.tw", fallback: { source: "yahoo", code: "009816.TW" } },

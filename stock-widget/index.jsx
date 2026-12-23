@@ -7,7 +7,7 @@ const QUOTE_DEFS = [
     { symbol: "USSC.L", source: "yahoo", code: "USSC.L" },
     { symbol: "AVDV", source: "yahoo", code: "AVDV" },
     { symbol: "AVES", source: "yahoo", code: "AVES" },
-    { symbol: "IB01.L", source: "yahoo", code: "IB01.L" },
+    { symbol: "VT", source: "yahoo", code: "VT" },
     { symbol: "S&P500", source: "yahoo", code: "^GSPC", priceDigits: 0, changeDigits: 2 },
     { symbol: "TWII", source: "twse_index", code: "tse_t00.tw", nightFutures: "TXF", nightSymbol: "TWII 夜", priceDigits: 0, changeDigits: 2, fallback: { source: "yahoo", code: "^TWII" } },
     { symbol: "009816.TW", source: "twse_stock", code: "009816.tw", fallback: { source: "yahoo", code: "009816.TW" } },
