@@ -31,6 +31,9 @@ node --test scriptable/src/stock-widget.test.mjs
 # 跑 Scriptable 自動更新載入器的測試
 node --test scriptable/src/loader.test.mjs
 
+# 改了 Python 就再用 Übersicht 實際用的 /usr/bin/python3（3.9）跑一次，shell 的 python3 可能較新
+PATH="/usr/bin:/bin:$(dirname "$(command -v node)")" node --test stock-widget/index.test.mjs scriptable/src/stock-widget.test.mjs
+
 # 檢視 widget 寫入的快取
 ls ~/Library/Caches/uebersicht-stock-widget/
 

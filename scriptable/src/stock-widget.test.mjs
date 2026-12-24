@@ -56,7 +56,8 @@ function pythonEnv(defs, input, now) {
         QUOTE_DEFS_JSON: JSON.stringify(defs), YAHOO_CODES_JSON: JSON.stringify(groups.yahoo || []),
         BINANCE_CODES_JSON: JSON.stringify(groups.binance || []),
         KRAKEN_CODES_JSON: JSON.stringify(groups.kraken || []), TWSE_STOCKS: input.twseStocks || "",
-        TWSE_INDEX: input.twseIndex || "", TAIPEI_NOW: now.toISOString(), FINAL_CACHE_PATH: "",
+        // Übersicht 用 /usr/bin/python3 3.9，它的 fromisoformat 不認結尾的 Z。
+        TWSE_INDEX: input.twseIndex || "", TAIPEI_NOW: now.toISOString().replace(/Z$/, "+00:00"), FINAL_CACHE_PATH: "",
         FINAL_CACHE_JSON: input.finalCache || "", LIVE_PLACEHOLDER_JSON: '{"updatedAt":"","quotes":[]}',
     };
     (groups.yahoo || []).forEach((code, index) => {
