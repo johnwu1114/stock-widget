@@ -57,7 +57,7 @@ const BINANCE_FETCH_EXPORTS = BINANCE_CODES.map(
 ).join("\n");
 const TAIFEX_NIGHT_FETCH_EXPORTS = TAIFEX_NIGHT_CIDS.map(
     (cid) => `export TAIFEX_NIGHT_${cid}="$(fetch_taifex_night ${JSON.stringify(cid)})"
-export TAIFEX_CHART_${cid}="$(fetch_taifex_chart "TAIFEX_NIGHT_${cid}")"`,
+fetch_taifex_chart "TAIFEX_NIGHT_${cid}" "TAIFEX_CHART_${cid}" "TAIFEX_CHART_STATUS_${cid}"`,
 ).join("\n");
 const LIVE_PLACEHOLDER_JSON = JSON.stringify({ updatedAt: "", quotes: LIVE_PLACEHOLDER_QUOTES });
 
@@ -292,20 +292,24 @@ def night_time(value, start):
         return None
     return start + (hour - 15) % 24 * 3600 + minute * 60 + second
 
+# 回傳 (折線, 失敗原因)，成功時原因是 None。原因只給 record_night_chart 寫紀錄。
 def night_chart_series(cid):
     try:
         quotes = json.loads(os.environ[f"TAIFEX_NIGHT_{cid}"])["RtData"]["QuoteList"]
         entry = next(q for q in quotes if isinstance(q, dict) and not str(q.get("SymbolID")).endswith("-P"))
         symbol = entry.get("SymbolID")
         if not isinstance(symbol, str) or not re.fullmatch("[A-Za-z0-9-]+", symbol):
-            return None
+            return None, "近月代碼不合法"
         payload = json.loads(os.environ[f"TAIFEX_CHART_{cid}"])
+        # 錯誤回應可能沒有 RtData，先看 RtCode，紀錄才看得到它。
+        if payload.get("RtCode", "0") != "0":
+            return None, f"RtCode={payload.get('RtCode')} {payload.get('RtMsg') or ''}".strip()
         data = payload["RtData"]
-        if payload.get("RtCode", "0") != "0" or data.get("SymbolID", symbol) != symbol:
-            return None
+        if data.get("SymbolID", symbol) != symbol:
+            return None, "分 K 代碼不符"
         date = entry["CDate"]
         if not isinstance(date, str) or not re.fullmatch("[0-9]{8}", date):
-            return None
+            return None, "CDate 無效"
         day = datetime.strptime(date, "%Y%m%d")
         start = int(day.replace(hour=15, tzinfo=timezone(timedelta(hours=8))).timestamp())
         end = start + 14 * 3600
@@ -324,12 +328,42 @@ def night_chart_series(cid):
             times.append(min(end, max(times[-1], t if t is not None else times[-1])))
             points.append(price)
         if len(points) < 2:
-            return None
+            return None, f"點數={len(points)}"
         return {"start": start, "end": end, "times": times, "points": points,
-                "baseline": decimal_price(entry.get("CRefPrice"))}
-    except Exception:
+                "baseline": decimal_price(entry.get("CRefPrice"))}, None
+    except Exception as error:
         # 夜盤資料異常時保留其他標的的折線。
-        return None
+        return None, f"例外 {type(error).__name__}"
+
+# 只在開始失敗、原因改變、恢復時各寫一行，最多留 200 行。
+# 夜盤清單沒抓到時報價會退回現貨，不記。寫紀錄失敗不影響折線輸出。
+def record_night_chart(cid, failure):
+    path = os.environ.get("NIGHT_CHART_LOG", "")
+    if not path or not os.environ.get(f"TAIFEX_NIGHT_{cid}", "").strip():
+        return
+    try:
+        try:
+            with open(path, encoding="utf-8", errors="replace") as file:
+                lines = file.read().splitlines()
+        except FileNotFoundError:
+            lines = []
+        prefix = f"{cid} "
+        states = [line.split(" ", 2)[2] for line in lines if len(line.split(" ", 2)) == 3]
+        last = next((state for state in reversed(states) if state.startswith(prefix)), prefix + "正常")
+        # 原因可能含上游給的字串；換行這類字元會把一筆拆成多行，讓去重失效。
+        state = prefix + (f"失敗 {' '.join(str(failure).split())[:200]}" if failure else "正常")
+        if state == last:
+            return
+        taipei = timezone(timedelta(hours=8))
+        now = os.environ.get("TAIPEI_NOW")
+        stamp = (datetime.fromisoformat(now).astimezone(taipei) if now else datetime.now(taipei)).strftime("%Y-%m-%d %H:%M:%S")
+        lines = (lines + [f"{stamp} {state}"])[-200:]
+        # 先寫暫存檔再換名，寫到一半中止不會截掉舊紀錄。
+        with open(f"{path}.tmp", "w", encoding="utf-8") as file:
+            file.write("\\n".join(lines) + "\\n")
+        os.replace(f"{path}.tmp", path)
+    except Exception:
+        pass
 
 try:
     defs = json.loads(os.environ["QUOTE_DEFS_JSON"])
@@ -346,9 +380,12 @@ try:
                 # 報價可用時，即使只有一根 K 也不混用 Yahoo 折線。
                 continue
         if quote_def.get("nightSymbol") and quote_def.get("nightFutures"):
-            night = night_chart_series(quote_def["nightFutures"])
+            cid = quote_def["nightFutures"]
+            night, failure = night_chart_series(cid)
             if night:
                 charts[quote_def["nightSymbol"]] = night
+            # 抓取失敗時，bash 給的 curl 結束碼與 HTTP 碼比解析例外更有用。
+            record_night_chart(cid, None if night else os.environ.get(f"TAIFEX_CHART_STATUS_{cid}") or failure)
         source = quote_def if quote_def["source"] == "yahoo" else quote_def.get("fallback")
         if not source or source["source"] != "yahoo" or source["code"] not in indices:
             continue
@@ -754,8 +791,11 @@ fetch_taifex_night() {
 }
 
 # 完整解析清單再挑近月，避免 pipefail 因管線提早關閉而中止。
+# 分 K 放進第二個參數指名的變數；抓取失敗時把 curl 結束碼與 HTTP 碼放進第三個，給折線腳本寫紀錄。
+# 不放在 $(...) 裡呼叫，變數才帶得出來。
 fetch_taifex_chart() {
-  local symbol payload
+  local symbol response http rc=0
+  export "$2=" "$3="
   symbol=$(python3 - "$1" <<'PY'
 import json, os, re, sys
 quotes = json.loads(os.environ[sys.argv[1]])["RtData"]["QuoteList"]
@@ -769,11 +809,16 @@ for entry in quotes:
 PY
   ) || return 0
   [ -n "$symbol" ] || return 0
-  payload=$(curl -sf --connect-timeout 3 --max-time 6 \
+  response=$(curl -s --connect-timeout 3 --max-time 6 -w '\\n%{http_code}' \
     -H 'Content-Type: application/json' \
     -d '{"SymbolID":"'"$symbol"'"}' \
-    "https://mis.taifex.com.tw/futures/api/getChartData1M" 2>/dev/null) || return 0
-  printf '%s' "$payload"
+    "https://mis.taifex.com.tw/futures/api/getChartData1M" 2>/dev/null) || rc=$?
+  http=\${response##*$'\\n'}
+  if [ "$rc" -ne 0 ] || [ "$http" != 200 ]; then
+    export "$3=curl=$rc http=$http"
+    return 0
+  fi
+  export "$2=\${response%$'\\n'*}"
 }
 
 TWSE_STOCK_CODES=${JSON.stringify(TWSE_STOCK_REQUEST_CODES.join("|"))}
@@ -802,6 +847,7 @@ export TWSE_INDEX
 export LIVE_PLACEHOLDER_JSON
 export FINAL_CACHE_PATH
 export FINAL_CACHE_JSON
+export NIGHT_CHART_LOG="$STOCK_WIDGET_CACHE_DIR/night-chart.log"
 
 python3 - <<'PY'
 ${PYTHON_NORMALIZER_SCRIPT}

@@ -34,6 +34,9 @@ node --test scriptable/src/loader.test.mjs
 # 檢視 widget 寫入的快取
 ls ~/Library/Caches/uebersicht-stock-widget/
 
+# TWII 夜盤折線空掉時查原因
+cat ~/Library/Caches/uebersicht-stock-widget/night-chart.log
+
 # 強制 refresh：編輯並存檔 .jsx（Übersicht 監看檔案變動）
 ```
 
@@ -177,6 +180,8 @@ TWII 現貨 13:30 收盤，夜盤（15:00–隔日 05:00）只有期貨在交易
   - 時段從近月報價的 `CDate` 當天台北 15:00 到隔日 05:00。取 `Ticks` 第 1 欄時間與第 5 欄收盤價。早於 15:00 的時間算隔日。略過壞值與時段外的點。
   - 用近月報價的 `CRefPrice` 畫虛線。若有 K 棒且 `CLastPrice` 為正，就補上這筆成交價。時間用同筆報價的 `CTime`，缺值用最後一根 K。終點限制在最後一根 K 與收盤之間。
   - 抓取失敗、回傳代碼不符、日期無效或補點後不足兩點時，只略過夜盤圖。現貨與期貨的漲跌基準不同，不能互相代用。
+  - 桌面版略過夜盤圖時寫進快取目錄的 `night-chart.log`（由來見 [docs/history.md](docs/history.md)〈夜盤折線的失敗紀錄〉）。只在開始失敗、原因改變、恢復時各寫一行，最多 200 行；抓取失敗記 curl 結束碼與 HTTP 碼，其餘記解析失敗的原因。夜盤清單沒抓到時不記；畫面顯示現貨的時段（例如平日日盤）失敗也會記，讀的時候要對照時間。
+  - `fetch_taifex_chart` 用變數名帶回分 K 與失敗原因，不要改回在 `$(...)` 裡呼叫，否則原因帶不出來。它在主 shell 跑，失敗的指令都要接住，否則 `set -e` 會中止整支腳本。
 - 加密幣與匯率在 Yahoo 的時段是 UTC 00:00 起 24 小時，與漲跌同基準。2026-12-23 使用者決定維持，不改成滾動 24 小時：那要每次多抓兩天的資料。Yahoo 網頁版的加密幣圖是滾動 24 小時，TradingView 則是 UTC 日切。
 - 點擊開報價頁（`quoteUrl`，代碼取主來源或 fallback 的 Yahoo 代碼）：TWSE 為主來源的開 `tw.stock.yahoo.com/quote/<代碼>`，其餘開 `finance.yahoo.com/quote/<代碼>/`（不帶結尾斜線會 301）。
   - 桌面版用 `uebersicht` 模組的 `run` 執行 `open '<url>'`。需要 Übersicht 偏好設定的「Enable interaction」，預設是開的（說明文字是「不想讓 widget 可點時才關掉」）。

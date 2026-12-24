@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { binanceCases, winter } from "./binance-cases.mjs";
@@ -133,10 +133,11 @@ const emptyQuotePayload = (price, previousClose) => JSON.stringify({
     chart: { result: [{ meta: { symbol: "GC=F", regularMarketPrice: price, chartPreviousClose: previousClose }, indicators: { quote: [{}] } }], error: null },
 });
 
-function runCharts({ yahoo = {}, yahooCache = {}, binance = {}, taifex = {}, taifexChart = {} }, defs = iphone.QUOTE_DEFS) {
+function runCharts({ yahoo = {}, yahooCache = {}, binance = {}, taifex = {}, taifexChart = {} }, defs = iphone.QUOTE_DEFS, extraEnv = {}) {
     const { yahoo: codes = [], binance: binanceCodes = [] } = iphone.sourceCodes(defs);
     const env = {
         ...process.env,
+        ...extraEnv,
         QUOTE_DEFS_JSON: JSON.stringify(defs),
         YAHOO_CODES_JSON: JSON.stringify(codes),
         BINANCE_CODES_JSON: JSON.stringify(binanceCodes),
@@ -276,6 +277,74 @@ for (const [label, options, expected] of nightCases) {
     });
 }
 
+test("夜盤折線紀錄：只記開始失敗、原因改變與恢復，最多留 200 行", () => {
+    const dir = mkdtempSync(join(tmpdir(), "night-log-"));
+    const logPath = join(dir, "night-chart.log");
+    const ok = nightInput();
+    const rejected = { ...ok, taifexChart: { TXF: '{"RtCode":"1","RtData":{}}' } };
+    const unfetched = { ...ok, taifexChart: { TXF: "" } };
+    const at = (minute, extra = {}) => ({ NIGHT_CHART_LOG: logPath, TAIPEI_NOW: `2026-10-02T21:${minute}:00+08:00`, ...extra });
+    const lines = () => readFileSync(logPath, "utf8").split("\n").slice(0, -1);
+    try {
+        assert.ok(runCharts(ok, undefined, at("00"))["TWII 夜"]);
+        assert.throws(() => readFileSync(logPath), { code: "ENOENT" });
+        for (const [input, minute, extra] of [
+            [rejected, "05"], [rejected, "10"], [ok, "15"], [ok, "20"],
+            [unfetched, "25", { TAIFEX_CHART_STATUS_TXF: "curl=28 http=000" }],
+            [unfetched, "30", { TAIFEX_CHART_STATUS_TXF: "curl=28 http=000" }],
+        ]) runCharts(input, undefined, at(minute, extra));
+        assert.deepEqual(lines(), [
+            "2026-10-02 21:05:00 TXF 失敗 RtCode=1",
+            "2026-10-02 21:15:00 TXF 正常",
+            "2026-10-02 21:25:00 TXF 失敗 curl=28 http=000",
+        ]);
+        // 別的代號與格式不符的行不影響 TXF 的上一個狀態；超過 200 行從最舊的刪。
+        const filler = Array.from({ length: 199 }, (_, i) => `2026-10-01 00:00:00 MTX 失敗 ${i}`);
+        writeFileSync(logPath, ["2026-10-01 00:00:00 TXF 正常", ...filler, "壞行"].join("\n") + "\n");
+        runCharts(ok, undefined, at("35"));
+        assert.equal(lines().length, 201);
+        runCharts(rejected, undefined, at("40"));
+        assert.deepEqual(lines().slice(0, 1), [filler[1]]);
+        assert.deepEqual(lines().slice(-2), ["壞行", "2026-10-02 21:40:00 TXF 失敗 RtCode=1"]);
+        assert.equal(lines().length, 200);
+    } finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test("夜盤折線紀錄：錯誤回應沒有 RtData、原因含換行、舊紀錄不是 UTF-8 都照樣記成一行", () => {
+    const dir = mkdtempSync(join(tmpdir(), "night-log-"));
+    const logPath = join(dir, "night-chart.log");
+    const ok = nightInput();
+    const at = (minute) => ({ NIGHT_CHART_LOG: logPath, TAIPEI_NOW: `2026-10-02T21:${minute}:00+08:00` });
+    try {
+        writeFileSync(logPath, Buffer.from([0xff, 0xfe, 0x0a]));
+        runCharts({ ...ok, taifexChart: { TXF: '{"RtCode":"1","RtMsg":"busy"}' } }, undefined, at("05"));
+        runCharts({ ...ok, taifexChart: { TXF: '{"RtCode":"2\\nX\\u2028Y","RtData":{}}' } }, undefined, at("10"));
+        runCharts({ ...ok, taifexChart: { TXF: '{"RtCode":"2\\nX\\u2028Y","RtData":{}}' } }, undefined, at("15"));
+        assert.deepEqual(readFileSync(logPath, "utf8").split("\n").slice(1), [
+            "2026-10-02 21:05:00 TXF 失敗 RtCode=1 busy",
+            "2026-10-02 21:10:00 TXF 失敗 RtCode=2 X Y",
+            "",
+        ]);
+    } finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test("夜盤折線紀錄：寫不進去時所有折線照常輸出", () => {
+    const dir = mkdtempSync(join(tmpdir(), "night-log-"));
+    try {
+        const input = { ...nightInput({ code: "1" }), yahoo: { "^TWII": yahooPayload(102, 100, [101]) } };
+        const charts = runCharts(input, undefined, { NIGHT_CHART_LOG: dir });
+        assert.deepEqual(charts.TWII.points, [101, 102]);
+        const fine = runCharts({ ...input, taifexChart: nightInput().taifexChart }, undefined, { NIGHT_CHART_LOG: dir });
+        assert.ok(fine["TWII 夜"] && fine.TWII);
+    } finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
+
 test("桌面選圖：實際顯示的代號決定現貨或夜盤，缺圖時不混用", () => {
     // 執行 renderQuote 在 JSX 前的選圖邏輯。
     const body = source.match(/const renderQuote = \(quote, charts\) => \{([\s\S]*?)\n    return \(/)[1];
@@ -338,7 +407,7 @@ curl() {
         *getQuoteList) printf '%s' "$LIST" ;;
         *getChartData1M)
             printf '%s\\n' "$@" > "$HOME/request"
-            printf '%s' "$CHART"
+            printf '%s\\n%s' "$CHART" "$HTTP"
             return "$STATUS" ;;
         *query1.finance*) printf '%s' "$YAHOO" ;;
         *) return 1 ;;
@@ -346,18 +415,25 @@ curl() {
 }
 `;
     const sample = nightInput();
-    for (const [list, requested, status] of [
-        [sample.taifex.TXF, true, 0], [sample.taifex.TXF, true, 28],
-        ['{"RtData":{"QuoteList":[{"SymbolID":"TXF-P"}]}}', false, 0],
-        [nightInput({ quote: { SymbolID: "TXF;!" } }).taifex.TXF, false, 0],
-        [nightInput({ quote: { SymbolID: "" } }).taifex.TXF, false, 0],
-        ["   ", false, 0], ["{", false, 0],
+    const failed = (reason) => [`2026-10-02 21:00:00 TXF 失敗 ${reason}`];
+    // 排版過、結尾帶換行的回應，用來確認拆 HTTP 碼時只切最後一行。
+    const multiline = JSON.stringify(JSON.parse(sample.taifexChart.TXF), null, 2) + "\n";
+    for (const [list, requested, status, http, log, chart = sample.taifexChart.TXF] of [
+        [sample.taifex.TXF, true, 0, "200", null],
+        [sample.taifex.TXF, true, 0, "200", null, multiline],
+        [sample.taifex.TXF, true, 28, "000", failed("curl=28 http=000")],
+        [sample.taifex.TXF, true, 28, "200", failed("curl=28 http=200")],
+        [sample.taifex.TXF, true, 0, "503", failed("curl=0 http=503")],
+        ['{"RtData":{"QuoteList":[{"SymbolID":"TXF-P"}]}}', false, 0, "200", failed("例外 StopIteration")],
+        [nightInput({ quote: { SymbolID: "TXF;!" } }).taifex.TXF, false, 0, "200", failed("近月代碼不合法")],
+        [nightInput({ quote: { SymbolID: "" } }).taifex.TXF, false, 0, "200", failed("近月代碼不合法")],
+        ["   ", false, 0, "200", null], ["{", false, 0, "200", failed("例外 JSONDecodeError")],
     ]) {
         const home = mkdtempSync(join(tmpdir(), "twii-"));
         try {
             const result = spawnSync("/bin/bash", [], {
                 input: mock + command, encoding: "utf8",
-                env: { ...process.env, HOME: home, LIST: list, CHART: sample.taifexChart.TXF, STATUS: String(status),
+                env: { ...process.env, HOME: home, LIST: list, CHART: chart, STATUS: String(status), HTTP: http,
                     YAHOO: yahooPayload(102, 100, [101]), TAIPEI_NOW: "2026-10-02T21:00:00+08:00" },
             });
             assert.equal(result.status, 0, result.stderr);
@@ -366,12 +442,16 @@ curl() {
             assert.equal(quotes.length, 12);
             assert.equal(quotes[0].price, "102.00");
             assert.deepEqual([...charts.TWII.points], [101, 102]);
-            assert.equal(Boolean(charts["TWII 夜"]), requested && status === 0);
+            assert.equal(Boolean(charts["TWII 夜"]), requested && status === 0 && http === "200");
+            const logPath = join(home, "Library/Caches/uebersicht-stock-widget/night-chart.log");
+            if (log) assert.deepEqual(readFileSync(logPath, "utf8").split("\n"), [...log, ""]);
+            else assert.throws(() => readFileSync(logPath), { code: "ENOENT" });
             const request = join(home, "request");
             if (requested) {
                 assert.ok(quotes.some((q) => q.symbol === "TWII 夜" && q.price === "49,346"));
                 assert.deepEqual(readFileSync(request, "utf8").trim().split("\n"), [
-                    "-sf", "--connect-timeout", "3", "--max-time", "6", "-H", "Content-Type: application/json",
+                    "-s", "--connect-timeout", "3", "--max-time", "6", "-w", "\\n%{http_code}",
+                    "-H", "Content-Type: application/json",
                     "-d", '{"SymbolID":"TXFJ6-M"}', "https://mis.taifex.com.tw/futures/api/getChartData1M",
                 ]);
             } else {
