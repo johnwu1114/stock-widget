@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import vm from "node:vm";
+import { binanceCases, winter } from "../../stock-widget/binance-cases.mjs";
 import { inUtc, nightCases, nightInput } from "../../stock-widget/night-chart-cases.mjs";
 
 const require = createRequire(import.meta.url);
@@ -14,7 +15,8 @@ const pythonMatch = original.match(
     /const PYTHON_NORMALIZER_SCRIPT = `([\s\S]*?)`\.trim\(\);\n\nconst liveScript = `/,
 );
 assert.ok(pythonMatch, "必須能從原版抽出 Python normalizer");
-const pythonScript = pythonMatch[1].replaceAll("\\\\", "\\");
+const helpers = original.match(/const PYTHON_QUOTE_HELPERS = `([\s\S]*?)`\.trim\(\);/)[1];
+const pythonScript = pythonMatch[1].replace("${PYTHON_QUOTE_HELPERS}", () => helpers).replaceAll("\\\\", "\\");
 const NIGHT_NOW = new Date("2026-10-02T21:00:00+08:00");
 const DAY_NOW = new Date("2026-10-07T10:08:00+08:00");
 const yahooPayload = (price, previousClose, closes = [price], timestamp = closes.map((_, i) => 90000 + i * 300), regularMarketTime, session = {}) =>
@@ -52,6 +54,7 @@ function pythonEnv(defs, input, now) {
     const groups = core.sourceCodes(defs);
     const env = {
         QUOTE_DEFS_JSON: JSON.stringify(defs), YAHOO_CODES_JSON: JSON.stringify(groups.yahoo || []),
+        BINANCE_CODES_JSON: JSON.stringify(groups.binance || []),
         KRAKEN_CODES_JSON: JSON.stringify(groups.kraken || []), TWSE_STOCKS: input.twseStocks || "",
         TWSE_INDEX: input.twseIndex || "", TAIPEI_NOW: now.toISOString(), FINAL_CACHE_PATH: "",
         FINAL_CACHE_JSON: input.finalCache || "", LIVE_PLACEHOLDER_JSON: '{"updatedAt":"","quotes":[]}',
@@ -60,6 +63,7 @@ function pythonEnv(defs, input, now) {
         env[`YAHOO_JSON_${index}`] = input.yahoo?.[code] || "";
         env[`YAHOO_JSON_CACHE_${index}`] = input.yahooCache?.[code] || "";
     });
+    (groups.binance || []).forEach((code, index) => { env[`BINANCE_JSON_${index}`] = input.binance?.[code] || ""; });
     (groups.kraken || []).forEach((code, index) => { env[`KRAKEN_JSON_${index}`] = input.kraken?.[code] || ""; });
     defs.forEach((def) => {
         if (def.nightFutures) env[`TAIFEX_NIGHT_${def.nightFutures}`] = input.taifex?.[def.nightFutures] || "";
@@ -92,7 +96,7 @@ test("QUOTE_DEFS 與 COLUMN_SIZE 逐欄照抄，所有衍生來源只取自定�
     const defs = vm.runInNewContext(`(${original.match(/const QUOTE_DEFS = (\[[\s\S]*?\n\]);/)[1]})`);
     assert.deepStrictEqual(core.QUOTE_DEFS, JSON.parse(JSON.stringify(defs)));
     assert.equal(core.COLUMN_SIZE, Number(original.match(/const COLUMN_SIZE = (\d+);/)[1]));
-    assert.equal(core.buildRequests().length, 17);
+    assert.equal(core.buildRequests().length, 18);
 });
 
 test("報價頁：逐檔使用 Yahoo 代碼、對應站台與正確的網址編碼", () => {
@@ -338,9 +342,10 @@ test("請求構造：每一筆 URL、method、header、body 與 bash curl 參數
     const bash = original.slice(original.indexOf("const liveScript = `"), original.indexOf("const liveCommand = `"));
     const ua = bash.match(/BROWSER_USER_AGENT="([^"]+)"/)[1];
     const timeoutPairs = [...bash.matchAll(/--connect-timeout (\d+) --max-time (\d+)/g)];
-    assert.equal(timeoutPairs.length, 6);
+    assert.equal(timeoutPairs.length, 7);
     const yahooURL = bash.match(/fetch_url "(https:\/\/[^"\n]+)"/)[1];
     assert.ok(yahooURL.endsWith("$encoded?interval=5m&range=1d"));
+    const binanceURL = bash.match(/"(https:\/\/fapi\.binance[^"\n]+)"/)[1];
     const krakenURL = bash.match(/"(https:\/\/api\.kraken[^"\n]+)"/)[1];
     const twseURLs = [...bash.matchAll(/"(https:\/\/mis\.twse[^"\n]+)"/g)].map((match) => match[1]);
     const taifexURL = bash.match(/"(https:\/\/mis\.taifex[^"\n]+)"/)[1];
@@ -362,6 +367,7 @@ test("請求構造：每一筆 URL、method、header、body 與 bash curl 參數
             url = yahooURL.replace("$encoded", encodeURIComponent(spec.code));
             headers = { "User-Agent": ua };
         } else if (spec.source === "kraken") url = krakenURL.replace("$1", spec.code);
+        else if (spec.source === "binance") url = binanceURL.replace("$1", spec.code);
         else if (spec.source === "taifex") {
             url = taifexURL;
             headers = { "Content-Type": "application/json" };
@@ -374,9 +380,10 @@ test("請求構造：每一筆 URL、method、header、body 與 bash curl 參數
         assert.equal(spec.body, body);
         assert.equal(spec.followRedirects, spec.source === "yahoo");
     }
-    for (const [source, codes] of Object.entries(groups).filter(([source]) => ["yahoo", "kraken"].includes(source))) {
+    for (const [source, codes] of Object.entries(groups).filter(([source]) => ["yahoo", "kraken", "binance"].includes(source))) {
         assert.deepStrictEqual(requests.filter((spec) => spec.source === source).map((spec) => spec.code), codes);
     }
+    assert.equal(requests.filter((spec) => spec.source === "yahoo").length, 12);
     assert.equal(requests.filter((spec) => spec.source === "taifex").length, 1);
 });
 
@@ -514,6 +521,7 @@ function makeRuntime({ family = "medium", parameter = "", runsInWidget = true, f
 
 function fixtureResponder(request) {
     if (request.url.includes("query1.finance")) return yahooPayload(100, 99, [99, 101, 98]);
+    if (request.url.includes("fapi.binance")) return winter.input.binance.XAUUSDT;
     if (request.url.includes("api.kraken")) return krakenPayload("81450.10000", "81500.90000");
     if (request.url.endsWith("/getChartData1M")) return nightInput().taifexChart.TXF;
     if (request.url.endsWith("/getQuoteList")) return nightInput().taifex.TXF;
@@ -587,6 +595,16 @@ function quoteCells(widget) {
 // 每格第 1 個子 stack 是代號列，代號列的第 1 個元素是三角形的固定寬度框。
 const symbolOf = (cell) => cell.children.find((child) => child.children).children[1].text;
 
+for (const { label, input, quote, series, binance } of binanceCases) {
+    test(`Binance 報價對拍：${label}`, () => inUtc(() => {
+        const def = core.QUOTE_DEFS.find((item) => item.symbol === "XAU/USD");
+        const result = compare([def], input);
+        assert.deepStrictEqual(result.data.quotes, [quote]);
+        assert.deepStrictEqual(core.chartSeries(def, input), series);
+        assert.deepStrictEqual(core.parseBinance(def, input.binance.XAUUSDT), binance ? { quote, series } : null);
+    }));
+}
+
 for (const [label, options, expected] of nightCases) {
     test(`夜盤折線：${label}`, () => {
         assert.deepStrictEqual(inUtc(() => core.nightChartSeries(TWII_DEF, nightInput(options))), expected);
@@ -605,11 +623,11 @@ test("手機抓取：第一批全部完成後才送近月分 K，分 K 失敗仍
     } });
     const pending = runtime.api.main(NIGHT_NOW);
     await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(runtime.requests.length, 17);
+    assert.equal(runtime.requests.length, 18);
     assert.equal(runtime.state.active, 1);
     release();
     const { widget, output } = await pending;
-    assert.equal(runtime.requests.length, 18);
+    assert.equal(runtime.requests.length, 19);
     assert.equal(runtime.requests.at(-1).url, chartUrl);
     assert.deepStrictEqual(JSON.parse(output).quotes.find((q) => q.symbol === "TWII 夜"), NIGHT_QUOTE);
     const cells = quoteCells(widget);
@@ -622,7 +640,7 @@ test("手機抓取：近月代碼空白、非法或清單損壞就略過分 K", 
         nightInput({ quote: { SymbolID } }).taifex.TXF)]) {
         const runtime = makeRuntime({ responder: (request) => request.url.endsWith("/getQuoteList") ? list : fixtureResponder(request) });
         const { widget } = await runtime.api.main(NIGHT_NOW);
-        assert.equal(runtime.requests.length, 17);
+        assert.equal(runtime.requests.length, 18);
         assert.ok(quoteCells(widget)[0].backgroundImage);
     }
 });
@@ -648,8 +666,8 @@ test("UI 冒煙：small／medium／large 完整 main、欄位、顏色、時間�
             const result = await runtime.api.main(NIGHT_NOW);
             assert.equal(runtime.state.completed, 1);
             assert.equal(runtime.state.preview, 0);
-            assert.equal(runtime.state.peak, 17, "第一批請求必須同時開始");
-            assert.equal(runtime.requests.length, 18);
+            assert.equal(runtime.state.peak, 18, "第一批請求必須同時開始");
+            assert.equal(runtime.requests.length, 19);
             assert.equal(runtime.requests.at(-1).url, chartUrl);
             assert.ok(![...runtime.files.values()].includes(nightInput().taifexChart.TXF));
             assert.equal(runtime.state.widget, result.widget);
@@ -658,10 +676,13 @@ test("UI 冒煙：small／medium／large 完整 main、欄位、顏色、時間�
             assert.deepStrictEqual(Object.keys(JSON.parse(result.output)).sort(), ["quotes", "updatedAt"]);
             assert.ok(runtime.files.has("/documents/stock-widget/yahoo-_TWII.txt"));
             assert.ok(runtime.files.has("/documents/stock-widget/yahoo-TWD_X.txt"));
+            assert.ok(runtime.files.has("/documents/stock-widget/yahoo-GC_F.txt"));
+            assert.ok(![...runtime.files.values()].includes(winter.input.binance.XAUUSDT));
+            assert.deepStrictEqual(JSON.parse(result.output).quotes.find((q) => q.symbol === "XAU/USD"), winter.quote);
             assert.equal(runtime.files.get("/documents/stock-widget/last-success.txt"), NIGHT_NOW.toISOString());
             const shown = runtime.texts.map((element) => element.text);
             assert.ok(shown.includes("更新於 21:00"));
-            assert.equal(core.SCRIPT_VERSION, "v16");
+            assert.equal(core.SCRIPT_VERSION, "v17");
             assert.ok(shown.includes(core.SCRIPT_VERSION), "左下角要顯示版本，才分得出手機上跑的是哪一版");
             assert.equal(shown.includes("VALU.L"), family !== "small" || parameter === "left");
             assert.equal(shown.includes("USD/TWD"), family !== "small" || parameter !== "left");
@@ -689,7 +710,7 @@ test("UI 冒煙：small／medium／large 完整 main、欄位、顏色、時間�
                 assert.ok(image, symbol);
                 assert.equal(image.size.width, 150);
                 assert.equal(image.size.height, family === "large" ? 42 : 22);
-                assert.equal(image.layers.at(-1).segments.length, symbol === def.nightSymbol ? 3 : 4);
+                assert.equal(image.layers.at(-1).segments.length, symbol === def.nightSymbol || def.source === "binance" ? 3 : 4);
                 const tone = quote.direction === "up" ? "3ddc69" : "ff513f";
                 assert.deepStrictEqual(image.layers.map((layer) => [layer.color.hex, layer.color.alpha]), [[tone, 0.12], [tone, 0.6], [tone, 0.5]], symbol);
                 const arrow = quote.direction === "up" ? "▲" : "▼";
@@ -829,7 +850,7 @@ test("Request：HTTP 錯誤安全失敗，6 秒總等待超時後不得晚寫快
     const late = [];
     const runtime = makeRuntime({ manualTimers: true, responder: () => new Promise((resolve) => late.push(resolve)) });
     const pending = runtime.api.main(NIGHT_NOW);
-    assert.equal(runtime.timers.length, 17);
+    assert.equal(runtime.timers.length, 18);
     for (const record of runtime.timers) record.callback();
     const result = await pending;
     assert.equal(result.writeFinal, false);
@@ -898,7 +919,7 @@ test("經 loader.js 載入：下載真正的 stock-widget.js、存檔，完整�
         assert.equal(submissions, 1, label);
         assert.equal(runtime.state.widget, runtime.widgets[0], label);
         assert.equal(runtime.widgets.length, 1, label);
-        assert.equal(runtime.requests.length, 19, label);
+        assert.equal(runtime.requests.length, 20, label);
         assert.ok(runtime.requests[0].url.startsWith("https://raw.githubusercontent.com/"), label);
         assert.equal(runtime.files.get(LOADER_CACHE), script, label);
         assert.ok(shown.includes("VALU.L"), `${label}：small 參數 left 要顯示左欄`);

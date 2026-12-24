@@ -3,7 +3,7 @@
 const COLUMN_SIZE = 6;
 const REFRESH_INTERVAL = 900000;
 // 顯示在 widget 左下角。改版面或行為就遞增：手機上跑的是不是新版，看截圖就分得出來。
-const SCRIPT_VERSION = "v16";
+const SCRIPT_VERSION = "v17";
 const QUOTE_DEFS = [
     { symbol: "VALU.L", source: "yahoo", code: "VALU.L" },
     { symbol: "USSC.L", source: "yahoo", code: "USSC.L" },
@@ -13,7 +13,7 @@ const QUOTE_DEFS = [
     { symbol: "S&P500", source: "yahoo", code: "^GSPC", priceDigits: 0, changeDigits: 2 },
     { symbol: "TWII", source: "twse_index", code: "tse_t00.tw", nightFutures: "TXF", nightSymbol: "TWII 夜", priceDigits: 0, changeDigits: 2, fallback: { source: "yahoo", code: "^TWII" } },
     { symbol: "009816.TW", source: "twse_stock", code: "009816.tw", fallback: { source: "yahoo", code: "009816.TW" } },
-    { symbol: "XAU/USD", source: "yahoo", code: "GC=F", priceDigits: 1, changeDigits: 1 },
+    { symbol: "XAU/USD", source: "binance", code: "XAUUSDT", priceDigits: 1, changeDigits: 1, fallback: { source: "yahoo", code: "GC=F" } },
     { symbol: "BTC/USD", source: "yahoo", code: "BTC-USD", priceDigits: 0, changeDigits: 0, fallback: { source: "kraken", code: "XBTUSD" } },
     { symbol: "ETH/USD", source: "yahoo", code: "ETH-USD", priceDigits: 0, changeDigits: 2, fallback: { source: "kraken", code: "ETHUSD" } },
     { symbol: "USD/TWD", source: "yahoo", code: "TWD=X" },
@@ -59,6 +59,9 @@ function buildRequests(defs = QUOTE_DEFS) {
     }
     for (const code of groups.kraken || []) {
         add("kraken", code, `https://api.kraken.com/0/public/Ticker?pair=${code}`);
+    }
+    for (const code of groups.binance || []) {
+        add("binance", code, `https://fapi.binance.com/fapi/v1/klines?symbol=${code}&interval=5m&limit=320`);
     }
     for (const cid of new Set(defs.map((quote) => quote.nightFutures).filter(Boolean))) {
         add("taifex", cid, "https://mis.taifex.com.tw/futures/api/getQuoteList", {
@@ -248,7 +251,68 @@ function chartWindow(periods, lastBar) {
     return { start: midnight, end: midnight + 86400 };
 }
 
+// 限定十進位，避免 Python 接受底線、JS 接受十六進位。
+function decimalPrice(value) {
+    if (typeof value === "string" && !/^[+-]?(?:[0-9]+(?:[.][0-9]*)?|[.][0-9]+)(?:[eE][+-]?[0-9]+)?$/.test(value.replace(/^[ \t\n\r\f\v]+|[ \t\n\r\f\v]+$/g, ""))) return null;
+    return chartNumber(value);
+}
+
+// 紐約 17:00 在當天的夏令切換之後。以 UTC 中午判斷當天收盤時的時差。
+function newYorkClose(day) {
+    const year = new Date(day).getUTCFullYear();
+    const sunday = (month, firstDay, hour) => {
+        const date = new Date(0);
+        date.setUTCFullYear(year, month, firstDay);
+        date.setUTCHours(hour);
+        return date.getTime() + (7 - date.getUTCDay()) % 7 * 86400000;
+    };
+    const noon = day + 12 * 3600000;
+    const summer = sunday(2, 8, 7) <= noon && noon < sunday(10, 1, 6);
+    return day + (summer ? 21 : 22) * 3600000;
+}
+
+function parseBinance(def, payload) {
+    try {
+        const rows = JSON.parse(payload);
+        if (!Array.isArray(rows)) return null;
+        const bars = new Map();
+        for (const row of rows) {
+            if (!Array.isArray(row) || row.length < 5) continue;
+            const time = row[0];
+            const close = row[4];
+            // 與 Python datetime 的年份範圍一致（0001–9999）。
+            if (!Number.isInteger(time) || time < -62135596800000 || time >= 253402300800000) continue;
+            if (typeof close !== "string" || !(decimalPrice(close) > 0)) continue;
+            bars.set(time, close);
+        }
+        if (!bars.size) return null;
+        const times = [...bars.keys()].sort((a, b) => a - b);
+        const last = times[times.length - 1];
+        let day = Math.floor(last / 86400000) * 86400000;
+        if (last < newYorkClose(day)) day -= 86400000;
+        const start = newYorkClose(day);
+        const end = newYorkClose(day + 86400000);
+        if (new Date(end).getUTCFullYear() > 9999) return null;
+        const first = times.findIndex((time) => time >= start);
+        if (first <= 0) return null;
+        const previous = bars.get(times[first - 1]);
+        const quote = fromPrices(def, bars.get(last), previous);
+        const visible = times.slice(first).filter((time) => time < end);
+        const series = visible.length < 2 ? null : {
+            start: start / 1000, end: end / 1000, times: visible.map((time) => time / 1000),
+            points: visible.map((time) => Number(bars.get(time))), baseline: Number(previous),
+        };
+        return { quote, series };
+    } catch (_) {
+        return null;
+    }
+}
+
 function chartSeries(def, input) {
+    if (def.source === "binance") {
+        const parsed = parseBinance(def, input.binance?.[def.code]);
+        if (parsed) return parsed.series;
+    }
     const code = yahooCode(def);
     if (!code) return null;
     const payload = [input.yahoo?.[code], input.yahooCache?.[code]].find(isYahooPayloadUsable);
@@ -341,12 +405,6 @@ function nightTime(value, start) {
     return start + ((hour + 24 - 15) % 24) * 3600 + minute * 60 + second;
 }
 
-// 限定十進位，避免 Python 接受底線、JS 接受十六進位。
-function nightPrice(value) {
-    if (typeof value === "string" && !/^[+-]?(?:[0-9]+(?:[.][0-9]*)?|[.][0-9]+)(?:[eE][+-]?[0-9]+)?$/.test(value.trim())) return null;
-    return chartNumber(value);
-}
-
 function nightChartSeries(def, input) {
     const cid = def.nightFutures;
     const entry = findTaifexNearMonth(input.taifex?.[cid]);
@@ -370,13 +428,13 @@ function nightChartSeries(def, input) {
     for (const tick of data.Ticks) {
         if (!Array.isArray(tick) || tick.length < 5) continue;
         const time = nightTime(tick[0], start);
-        const close = nightPrice(tick[4]);
+        const close = decimalPrice(tick[4]);
         if (time !== null && time >= start && time <= end && close !== null) {
             times.push(time);
             points.push(close);
         }
     }
-    const price = nightPrice(entry.CLastPrice);
+    const price = decimalPrice(entry.CLastPrice);
     if (times.length && price > 0) {
         const lastBar = times[times.length - 1];
         const time = nightTime(entry.CTime, start) ?? lastBar;
@@ -384,7 +442,7 @@ function nightChartSeries(def, input) {
         points.push(price);
     }
     if (points.length < 2) return null;
-    return { start, end, times, points, baseline: nightPrice(entry.CRefPrice) };
+    return { start, end, times, points, baseline: decimalPrice(entry.CRefPrice) };
 }
 
 function parseTaifexNight(def, payload, spotDate, now) {
@@ -405,6 +463,9 @@ function parseTwseIndex(def, payload, nightPayload, now) {
 
 function parseSource(def, input, now, useCache) {
     try {
+        if (def.source === "binance" && !useCache) {
+            return parseBinance(def, input.binance?.[def.code])?.quote ?? placeholder(def.symbol);
+        }
         if (def.source === "yahoo") return parseYahoo(def, input.yahoo?.[def.code] || "", useCache ? input.yahooCache?.[def.code] || "" : "");
         if (def.source === "kraken") return parseKraken(def, input.kraken?.[def.code] || "");
         if (def.source === "twse_stock") return parseTwseStock(def, input.twseStocks || "");
@@ -507,7 +568,7 @@ async function fetchRequest(spec) {
 
 async function collect(store, defs = QUOTE_DEFS) {
     const specs = buildRequests(defs);
-    const input = { yahoo: {}, yahooCache: {}, kraken: {}, taifex: {}, taifexChart: {}, finalCache: store.read("final.json") };
+    const input = { yahoo: {}, yahooCache: {}, kraken: {}, binance: {}, taifex: {}, taifexChart: {}, finalCache: store.read("final.json") };
     // 必須在任何 fetch／快取寫入之前，先讀上一次 Yahoo 快取。
     for (const code of sourceCodes(defs).yahoo || []) input.yahooCache[code] = store.read(`${cacheKey(`yahoo-${code}`)}.txt`);
     const payloads = await Promise.all(specs.map((spec) => fetchRequest(spec)));
@@ -517,6 +578,7 @@ async function collect(store, defs = QUOTE_DEFS) {
             input.yahoo[spec.code] = payload;
             if (shouldCacheYahoo(payload)) store.write(`${cacheKey(`yahoo-${spec.code}`)}.txt`, payload);
         } else if (spec.source === "kraken") input.kraken[spec.code] = payload;
+        else if (spec.source === "binance") input.binance[spec.code] = payload;
         else if (spec.source === "taifex") input.taifex[spec.code] = payload;
         else if (spec.source === "twse_stock") input.twseStocks = payload;
         else if (spec.source === "twse_index") input.twseIndex = payload;
@@ -780,7 +842,7 @@ module.exports = {
     QUOTE_DEFS, COLUMN_SIZE, REFRESH_INTERVAL, SCRIPT_VERSION, LIVE_PLACEHOLDER_QUOTES, sourceCodes, buildRequests,
     yahooCode, quoteUrl, chartNumber, chartSeries, nightChartSeries,
     decimal, formatNum, formatChange, formatPct, buildQuote, loadJSON, isYahooPayloadUsable,
-    shouldCacheYahoo, parseYahoo, parseKraken, findTwseEntry, parseTwseStock, findTaifexNearMonth,
+    shouldCacheYahoo, parseYahoo, parseBinance, parseKraken, findTwseEntry, parseTwseStock, findTaifexNearMonth,
     taipeiParts, isTwseDayHours, parseTaifexNight, parseTwseIndex, normalize, cacheKey,
     displayData, selectColumns, successTime, fetchRequest, collect, drawChart, createWidget, main,
 };

@@ -1,8 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { binanceCases, winter } from "./binance-cases.mjs";
 import { inUtc, nightCases, nightInput } from "./night-chart-cases.mjs";
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
@@ -18,12 +19,13 @@ if (!pythonScriptMatch) {
     throw new Error("Failed to locate PYTHON_NORMALIZER_SCRIPT in index.jsx");
 }
 
-const pythonScript = pythonScriptMatch[1].replaceAll("\\\\", "\\");
+const helpers = source.match(/const PYTHON_QUOTE_HELPERS = `([\s\S]*?)`\.trim\(\);/)[1];
+const pythonScript = pythonScriptMatch[1].replace("${PYTHON_QUOTE_HELPERS}", () => helpers).replaceAll("\\\\", "\\");
 const chartScriptMatch = source.match(
     /const PYTHON_CHART_SCRIPT = `([\s\S]*?)`\.trim\(\);/,
 );
 assert.ok(chartScriptMatch, "必須能從 index.jsx 抽出 PYTHON_CHART_SCRIPT");
-const chartScript = chartScriptMatch[1].replaceAll("\\\\", "\\");
+const chartScript = chartScriptMatch[1].replace("${PYTHON_QUOTE_HELPERS}", () => helpers).replaceAll("\\\\", "\\");
 
 const helperMatch = source.match(
     /export const command = liveCommand;\n\n([\s\S]*?)\n\nconst renderChart = /,
@@ -131,13 +133,15 @@ const emptyQuotePayload = (price, previousClose) => JSON.stringify({
     chart: { result: [{ meta: { symbol: "GC=F", regularMarketPrice: price, chartPreviousClose: previousClose }, indicators: { quote: [{}] } }], error: null },
 });
 
-function runCharts({ yahoo = {}, yahooCache = {}, taifex = {}, taifexChart = {} }, defs = iphone.QUOTE_DEFS) {
-    const codes = iphone.sourceCodes(defs).yahoo || [];
+function runCharts({ yahoo = {}, yahooCache = {}, binance = {}, taifex = {}, taifexChart = {} }, defs = iphone.QUOTE_DEFS) {
+    const { yahoo: codes = [], binance: binanceCodes = [] } = iphone.sourceCodes(defs);
     const env = {
         ...process.env,
         QUOTE_DEFS_JSON: JSON.stringify(defs),
         YAHOO_CODES_JSON: JSON.stringify(codes),
+        BINANCE_CODES_JSON: JSON.stringify(binanceCodes),
     };
+    binanceCodes.forEach((code, index) => { env[`BINANCE_JSON_${index}`] = binance[code] || ""; });
     codes.forEach((code, index) => {
         env[`YAHOO_JSON_${index}`] = yahoo[code] || "";
         env[`YAHOO_JSON_CACHE_${index}`] = yahooCache[code] || "";
@@ -252,6 +256,15 @@ test("折線時段無效或未涵蓋最後有效 K 棒時退回 UTC 日", () => 
     }
 });
 
+for (const { label, input, quote, series } of binanceCases) {
+    test(`Binance 折線對拍：${label}`, () => inUtc(() => {
+        const def = iphone.QUOTE_DEFS.find((item) => item.symbol === quote.symbol);
+        const charts = runCharts(input, [def]);
+        assert.deepEqual(charts[def.symbol] ?? null, series);
+        assert.deepEqual(charts[def.symbol] ?? null, iphone.chartSeries(def, input));
+    }));
+}
+
 for (const [label, options, expected] of nightCases) {
     test(`夜盤折線對拍：${label}`, () => {
         const input = { ...nightInput(options), yahoo: { "^TWII": yahooPayload(102, 100, [101]) } };
@@ -275,9 +288,48 @@ test("桌面選圖：實際顯示的代號決定現貨或夜盤，缺圖時不�
     assert.match(source, /\{renderChart\(series, quote\.direction\)\}/);
 });
 
-test("Bash：只用合法近月代碼抓分 K，抽不到或抓取失敗仍印報價與現貨折線", () => {
+function bashCommand() {
     const setup = source.slice(source.indexOf("const COLUMN_SIZE"), source.indexOf("export const command"));
-    const command = vm.runInNewContext(setup + "\nliveScript");
+    return vm.runInNewContext(setup + "\nliveScript");
+}
+
+test("Bash：Binance 分 K 傳給兩段 Python，只快取 Yahoo 與 final.json", () => {
+    const home = mkdtempSync(join(tmpdir(), "binance-"));
+    const mock = `
+curl() {
+    case "$*" in
+        *fapi.binance.com*)
+            printf '%s\\n' "$@" > "$HOME/binance-request"
+            printf '%s' "$KLINES" ;;
+        *query1.finance*) printf '%s' "$YAHOO" ;;
+        *) return 1 ;;
+    esac
+}
+`;
+    try {
+        const result = spawnSync("/bin/bash", [], {
+            input: mock + bashCommand(), encoding: "utf8",
+            env: { ...process.env, HOME: home, KLINES: winter.input.binance.XAUUSDT, YAHOO: winter.input.yahoo["GC=F"] },
+        });
+        assert.equal(result.status, 0, result.stderr);
+        const { quoteJson, charts } = splitOutput(result.stdout);
+        const quotes = JSON.parse(quoteJson).quotes;
+        assert.deepEqual(readFileSync(join(home, "binance-request"), "utf8").trim().split("\n"), [
+            "-sf", "--connect-timeout", "3", "--max-time", "6",
+            "https://fapi.binance.com/fapi/v1/klines?symbol=XAUUSDT&interval=5m&limit=320",
+        ]);
+        assert.deepEqual(quotes.find((q) => q.symbol === "XAU/USD"), winter.quote);
+        assert.deepEqual(structuredClone(charts["XAU/USD"]), winter.series);
+        const cache = join(home, "Library/Caches/uebersicht-stock-widget");
+        assert.equal(readFileSync(join(cache, "yahoo-GC_F.txt"), "utf8"), winter.input.yahoo["GC=F"]);
+        assert.equal(readdirSync(cache).length, 13);
+    } finally {
+        rmSync(home, { recursive: true, force: true });
+    }
+});
+
+test("Bash：只用合法近月代碼抓分 K，抽不到或抓取失敗仍印報價與現貨折線", () => {
+    const command = bashCommand();
     assert.match(command, /^set -euo pipefail/);
     assert.doesNotMatch(command, /\bhead\b/);
     const mock = `

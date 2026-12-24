@@ -11,7 +11,7 @@ const QUOTE_DEFS = [
     { symbol: "S&P500", source: "yahoo", code: "^GSPC", priceDigits: 0, changeDigits: 2 },
     { symbol: "TWII", source: "twse_index", code: "tse_t00.tw", nightFutures: "TXF", nightSymbol: "TWII 夜", priceDigits: 0, changeDigits: 2, fallback: { source: "yahoo", code: "^TWII" } },
     { symbol: "009816.TW", source: "twse_stock", code: "009816.tw", fallback: { source: "yahoo", code: "009816.TW" } },
-    { symbol: "XAU/USD", source: "yahoo", code: "GC=F", priceDigits: 1, changeDigits: 1 },
+    { symbol: "XAU/USD", source: "binance", code: "XAUUSDT", priceDigits: 1, changeDigits: 1, fallback: { source: "yahoo", code: "GC=F" } },
     { symbol: "BTC/USD", source: "yahoo", code: "BTC-USD", priceDigits: 0, changeDigits: 0, fallback: { source: "kraken", code: "XBTUSD" } },
     { symbol: "ETH/USD", source: "yahoo", code: "ETH-USD", priceDigits: 0, changeDigits: 2, fallback: { source: "kraken", code: "ETHUSD" } },
     { symbol: "USD/TWD", source: "yahoo", code: "TWD=X" },
@@ -28,6 +28,7 @@ const sourceCodes = QUOTE_DEFS.flatMap((quote) => [quote, quote.fallback].filter
 
 const YAHOO_CODES = sourceCodes.yahoo || [];
 const KRAKEN_CODES = sourceCodes.kraken || [];
+const BINANCE_CODES = sourceCodes.binance || [];
 const TWSE_STOCK_CODES = sourceCodes.twse_stock || [];
 const TWSE_INDEX_CODES = sourceCodes.twse_index || [];
 const TAIFEX_NIGHT_CIDS = [...new Set(QUOTE_DEFS.map((quote) => quote.nightFutures).filter(Boolean))];
@@ -51,19 +52,94 @@ const YAHOO_CACHE_EXPORTS = YAHOO_CODES.map(
 const KRAKEN_FETCH_EXPORTS = KRAKEN_CODES.map(
     (code, index) => `export KRAKEN_JSON_${index}="$(fetch_kraken ${JSON.stringify(code)})"`,
 ).join("\n");
+const BINANCE_FETCH_EXPORTS = BINANCE_CODES.map(
+    (code, index) => `export BINANCE_JSON_${index}="$(fetch_binance ${JSON.stringify(code)})"`,
+).join("\n");
 const TAIFEX_NIGHT_FETCH_EXPORTS = TAIFEX_NIGHT_CIDS.map(
     (cid) => `export TAIFEX_NIGHT_${cid}="$(fetch_taifex_night ${JSON.stringify(cid)})"
 export TAIFEX_CHART_${cid}="$(fetch_taifex_chart "TAIFEX_NIGHT_${cid}")"`,
 ).join("\n");
 const LIVE_PLACEHOLDER_JSON = JSON.stringify({ updatedAt: "", quotes: LIVE_PLACEHOLDER_QUOTES });
 
-// 折線與報價共用同一批資料，另印一行，避免改動 normalizer 的輸出與 final.json。
-const PYTHON_CHART_SCRIPT = `
-import json
+// 報價與折線分開執行，共用解析與格式化，確保兩者選到同一個來源。
+const PYTHON_QUOTE_HELPERS = `
 import math
-import os
 import re
-from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+
+def placeholder(symbol):
+    return {
+        "symbol": symbol,
+        "price": "--",
+        "change": "--",
+        "changePct": "--",
+        "direction": "down",
+    }
+
+def to_decimal(value):
+    if value is None:
+        return None
+
+    text = str(value).strip().replace(",", "")
+    if not text or text in {"-", "--", "...", "None", "null", "nan"}:
+        return None
+
+    try:
+        return Decimal(text)
+    except InvalidOperation:
+        return None
+
+def format_num(value, digits=2):
+    decimal_value = to_decimal(value)
+    if decimal_value is None:
+        return "--"
+
+    quantum = Decimal("1").scaleb(-digits) if digits else Decimal("1")
+    rounded = decimal_value.quantize(quantum, rounding=ROUND_HALF_UP)
+    return f"{rounded:,.{digits}f}"
+
+def format_change(value, digits=2):
+    decimal_value = to_decimal(value)
+    if decimal_value is None:
+        return "--"
+
+    sign = "-" if decimal_value < 0 else "+"
+    return f"{sign}{format_num(abs(decimal_value), digits)}"
+
+def format_pct(value, digits=2):
+    decimal_value = to_decimal(value)
+    if decimal_value is None:
+        return "--"
+
+    sign = "-" if decimal_value < 0 else "+"
+    return f"{sign}{format_num(abs(decimal_value), digits)}%"
+
+def default_digits(price):
+    decimal_value = to_decimal(price)
+    if decimal_value is None:
+        return 2
+    return 3 if abs(decimal_value) < 10 else 2
+
+def to_direction(value):
+    decimal_value = to_decimal(value)
+    return "down" if decimal_value is not None and decimal_value < 0 else "up"
+
+def build_quote(quote_def, price, change, pct):
+    digits = default_digits(price)
+    price_digits = quote_def.get("priceDigits", digits)
+    change_digits = quote_def.get("changeDigits", digits)
+    pct_digits = quote_def.get("pctDigits", 2)
+
+    if any(to_decimal(value) is None for value in (price, change, pct)):
+        return placeholder(quote_def["symbol"])
+
+    return {
+        "symbol": quote_def["symbol"],
+        "price": format_num(price, price_digits),
+        "change": format_change(change, change_digits),
+        "changePct": format_pct(pct, pct_digits),
+        "direction": to_direction(change),
+    }
 
 def chart_number(value):
     if isinstance(value, bool):
@@ -73,6 +149,80 @@ def chart_number(value):
     except (TypeError, ValueError, OverflowError):
         return None
     return number if math.isfinite(number) else None
+
+# 限定十進位，避免 Python 接受底線、JS 接受十六進位。
+def decimal_price(value):
+    if isinstance(value, str) and not re.fullmatch("[+-]?(?:[0-9]+(?:[.][0-9]*)?|[.][0-9]+)(?:[eE][+-]?[0-9]+)?", value.strip(" \\t\\n\\r\\f\\v")):
+        return None
+    return chart_number(value)
+
+# 紐約 17:00 一定在當天的夏令切換之後。分別計算兩天的日界。
+def new_york_close(day):
+    march = datetime(day.year, 3, 8, 7, tzinfo=timezone.utc)
+    november = datetime(day.year, 11, 1, 6, tzinfo=timezone.utc)
+    spring = march + timedelta(days=(6 - march.weekday()) % 7)
+    fall = november + timedelta(days=(6 - november.weekday()) % 7)
+    noon = day.replace(hour=12)
+    return day.replace(hour=21 if spring <= noon < fall else 22)
+
+def parse_binance(quote_def, payload):
+    # Python 預設接受未加引號的 NaN 與 Infinity，JS 的 JSON.parse 會拒絕整份回應。
+    def reject_constant(value):
+        raise ValueError(value)
+
+    try:
+        rows = json.loads(payload, parse_constant=reject_constant)
+        if not isinstance(rows, list):
+            return None
+        bars = {}
+        for row in rows:
+            if not isinstance(row, list) or len(row) < 5:
+                continue
+            t, close = row[0], row[4]
+            # 兩版都只接受 Python datetime 可表示的年份（0001–9999）。
+            if type(t) not in (int, float) or not -62135596800000 <= t < 253402300800000 or int(t) != t:
+                continue
+            if isinstance(close, str) and (decimal_price(close) or 0) > 0:
+                # 只用浮點數檢查有限範圍，漲跌仍用原字串轉 Decimal。
+                bars[int(t)] = Decimal(close.strip())
+        if not bars:
+            return None
+
+        times = sorted(bars)
+        last = times[-1]
+        day = datetime.fromtimestamp(last // 1000, timezone.utc).replace(hour=0, minute=0, second=0)
+        if last < new_york_close(day).timestamp() * 1000:
+            day -= timedelta(days=1)
+        start = int(new_york_close(day).timestamp())
+        end = int(new_york_close(day + timedelta(days=1)).timestamp())
+        previous = next((bars[t] for t in reversed(times) if t < start * 1000), None)
+        if previous is None:
+            return None
+        price = bars[last]
+        change = price - previous
+        quote = build_quote(quote_def, price, change, change / previous * Decimal("100"))
+        visible = [t for t in times if start * 1000 <= t < end * 1000]
+        series = None
+        if len(visible) >= 2:
+            series = {"start": start, "end": end, "times": [t / 1000 for t in visible],
+                      "points": [float(bars[t]) for t in visible], "baseline": float(previous)}
+        return quote, series
+    except (TypeError, ValueError, ArithmeticError, OSError, RecursionError):
+        return None
+
+binance_payloads = {
+    code: os.environ.get(f"BINANCE_JSON_{index}", "")
+    for index, code in enumerate(json.loads(os.environ.get("BINANCE_CODES_JSON", "[]")))
+}
+`.trim();
+
+// 折線與報價共用同一批資料，另印一行，避免改動 normalizer 的輸出與 final.json。
+const PYTHON_CHART_SCRIPT = `
+import json
+import os
+from datetime import datetime, timedelta, timezone
+
+${PYTHON_QUOTE_HELPERS}
 
 # 開盤前 currentTradingPeriod 可能已指向下一場，須以這批 K 棒所屬的時段為準。
 def chart_window(periods, last_bar):
@@ -142,12 +292,6 @@ def night_time(value, start):
         return None
     return start + (hour - 15) % 24 * 3600 + minute * 60 + second
 
-# 限定十進位，避免 Python 接受底線、JS 接受十六進位。
-def night_price(value):
-    if isinstance(value, str) and not re.fullmatch("[+-]?(?:[0-9]+(?:[.][0-9]*)?|[.][0-9]+)(?:[eE][+-]?[0-9]+)?", value.strip()):
-        return None
-    return chart_number(value)
-
 def night_chart_series(cid):
     try:
         quotes = json.loads(os.environ[f"TAIFEX_NIGHT_{cid}"])["RtData"]["QuoteList"]
@@ -170,11 +314,11 @@ def night_chart_series(cid):
             if not isinstance(tick, list) or len(tick) < 5:
                 continue
             t = night_time(tick[0], start)
-            close = night_price(tick[4])
+            close = decimal_price(tick[4])
             if t is not None and start <= t <= end and close is not None:
                 times.append(t)
                 points.append(close)
-        price = night_price(entry.get("CLastPrice"))
+        price = decimal_price(entry.get("CLastPrice"))
         if times and price is not None and price > 0:
             t = night_time(entry.get("CTime"), start)
             times.append(min(end, max(times[-1], t if t is not None else times[-1])))
@@ -182,7 +326,7 @@ def night_chart_series(cid):
         if len(points) < 2:
             return None
         return {"start": start, "end": end, "times": times, "points": points,
-                "baseline": night_price(entry.get("CRefPrice"))}
+                "baseline": decimal_price(entry.get("CRefPrice"))}
     except Exception:
         # 夜盤資料異常時保留其他標的的折線。
         return None
@@ -193,6 +337,14 @@ try:
     indices = {code: index for index, code in enumerate(codes)}
     charts = {}
     for quote_def in defs:
+        if quote_def["source"] == "binance":
+            parsed = parse_binance(quote_def, binance_payloads.get(quote_def["code"], ""))
+            if parsed:
+                _, series = parsed
+                if series:
+                    charts[quote_def["symbol"]] = series
+                # 報價可用時，即使只有一根 K 也不混用 Yahoo 折線。
+                continue
         if quote_def.get("nightSymbol") and quote_def.get("nightFutures"):
             night = night_chart_series(quote_def["nightFutures"])
             if night:
@@ -212,70 +364,14 @@ const PYTHON_NORMALIZER_SCRIPT = `
 import json
 import os
 from datetime import datetime, time, timedelta, timezone
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+
+${PYTHON_QUOTE_HELPERS}
 
 TAIPEI_TZ = timezone(timedelta(hours=8))
 
 quote_defs = json.loads(os.environ.get("QUOTE_DEFS_JSON", "[]"))
 yahoo_codes = json.loads(os.environ.get("YAHOO_CODES_JSON", "[]"))
 kraken_codes = json.loads(os.environ.get("KRAKEN_CODES_JSON", "[]"))
-
-def placeholder(symbol):
-    return {
-        "symbol": symbol,
-        "price": "--",
-        "change": "--",
-        "changePct": "--",
-        "direction": "down",
-    }
-
-def to_decimal(value):
-    if value is None:
-        return None
-
-    text = str(value).strip().replace(",", "")
-    if not text or text in {"-", "--", "...", "None", "null", "nan"}:
-        return None
-
-    try:
-        return Decimal(text)
-    except InvalidOperation:
-        return None
-
-def format_num(value, digits=2):
-    decimal_value = to_decimal(value)
-    if decimal_value is None:
-        return "--"
-
-    quantum = Decimal("1").scaleb(-digits) if digits else Decimal("1")
-    rounded = decimal_value.quantize(quantum, rounding=ROUND_HALF_UP)
-    return f"{rounded:,.{digits}f}"
-
-def format_change(value, digits=2):
-    decimal_value = to_decimal(value)
-    if decimal_value is None:
-        return "--"
-
-    sign = "-" if decimal_value < 0 else "+"
-    return f"{sign}{format_num(abs(decimal_value), digits)}"
-
-def format_pct(value, digits=2):
-    decimal_value = to_decimal(value)
-    if decimal_value is None:
-        return "--"
-
-    sign = "-" if decimal_value < 0 else "+"
-    return f"{sign}{format_num(abs(decimal_value), digits)}%"
-
-def default_digits(price):
-    decimal_value = to_decimal(price)
-    if decimal_value is None:
-        return 2
-    return 3 if abs(decimal_value) < 10 else 2
-
-def to_direction(value):
-    decimal_value = to_decimal(value)
-    return "down" if decimal_value is not None and decimal_value < 0 else "up"
 
 def load_json(payload):
     text = (payload or "").strip()
@@ -321,23 +417,6 @@ def pick_payload(primary_payload, cached_payload, validator=None):
     if validator(cached_payload):
         return cached_payload
     return primary_payload or cached_payload
-
-def build_quote(quote_def, price, change, pct):
-    digits = default_digits(price)
-    price_digits = quote_def.get("priceDigits", digits)
-    change_digits = quote_def.get("changeDigits", digits)
-    pct_digits = quote_def.get("pctDigits", 2)
-
-    if any(to_decimal(value) is None for value in (price, change, pct)):
-        return placeholder(quote_def["symbol"])
-
-    return {
-        "symbol": quote_def["symbol"],
-        "price": format_num(price, price_digits),
-        "change": format_change(change, change_digits),
-        "changePct": format_pct(pct, pct_digits),
-        "direction": to_direction(change),
-    }
 
 def yahoo_previous_close(result):
     return to_decimal((result.get("meta") or {}).get("chartPreviousClose"))
@@ -499,6 +578,10 @@ kraken_payloads = {
 
 def parse_source(quote_def, use_cache=True):
     try:
+        if quote_def["source"] == "binance" and not use_cache:
+            parsed = parse_binance(quote_def, binance_payloads.get(quote_def["code"], ""))
+            if parsed:
+                return parsed[0]
         if quote_def["source"] == "yahoo":
             return parse_yahoo(
                 quote_def,
@@ -656,6 +739,11 @@ fetch_kraken() {
     "https://api.kraken.com/0/public/Ticker?pair=$1" 2>/dev/null || return 0
 }
 
+fetch_binance() {
+  curl -sf --connect-timeout 3 --max-time 6 \
+    "https://fapi.binance.com/fapi/v1/klines?symbol=$1&interval=5m&limit=320" 2>/dev/null || return 0
+}
+
 # MarketType 1 = 夜盤；回傳該商品所有到期月，近月由 Python 挑。
 fetch_taifex_night() {
   local cid=$1
@@ -703,9 +791,11 @@ TWSE_INDEX=$(curl -sf --connect-timeout 3 --max-time 6 "https://mis.twse.com.tw/
 export QUOTE_DEFS_JSON=${JSON.stringify(JSON.stringify(QUOTE_DEFS))}
 export YAHOO_CODES_JSON=${JSON.stringify(JSON.stringify(YAHOO_CODES))}
 export KRAKEN_CODES_JSON=${JSON.stringify(JSON.stringify(KRAKEN_CODES))}
+export BINANCE_CODES_JSON=${JSON.stringify(JSON.stringify(BINANCE_CODES))}
 ${YAHOO_CACHE_EXPORTS}
 ${YAHOO_FETCH_EXPORTS}
 ${KRAKEN_FETCH_EXPORTS}
+${BINANCE_FETCH_EXPORTS}
 ${TAIFEX_NIGHT_FETCH_EXPORTS}
 export TWSE_STOCKS
 export TWSE_INDEX
