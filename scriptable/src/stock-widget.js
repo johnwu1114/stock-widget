@@ -3,7 +3,7 @@
 const COLUMN_SIZE = 6;
 const REFRESH_INTERVAL = 900000;
 // 顯示在 widget 左下角。改版面或行為就遞增：手機上跑的是不是新版，看截圖就分得出來。
-const SCRIPT_VERSION = "v17";
+const SCRIPT_VERSION = "v18";
 const QUOTE_DEFS = [
     { symbol: "VALU.L", source: "yahoo", code: "VALU.L" },
     { symbol: "USSC.L", source: "yahoo", code: "USSC.L" },
@@ -257,20 +257,6 @@ function decimalPrice(value) {
     return chartNumber(value);
 }
 
-// 紐約 17:00 在當天的夏令切換之後。以 UTC 中午判斷當天收盤時的時差。
-function newYorkClose(day) {
-    const year = new Date(day).getUTCFullYear();
-    const sunday = (month, firstDay, hour) => {
-        const date = new Date(0);
-        date.setUTCFullYear(year, month, firstDay);
-        date.setUTCHours(hour);
-        return date.getTime() + (7 - date.getUTCDay()) % 7 * 86400000;
-    };
-    const noon = day + 12 * 3600000;
-    const summer = sunday(2, 8, 7) <= noon && noon < sunday(10, 1, 6);
-    return day + (summer ? 21 : 22) * 3600000;
-}
-
 function parseBinance(def, payload) {
     try {
         const rows = JSON.parse(payload);
@@ -280,7 +266,7 @@ function parseBinance(def, payload) {
             if (!Array.isArray(row) || row.length < 5) continue;
             const time = row[0];
             const close = row[4];
-            // 與 Python datetime 的年份範圍一致（0001–9999）。
+            // 兩版都只接受西元 0001–9999 年的時間。
             if (!Number.isInteger(time) || time < -62135596800000 || time >= 253402300800000) continue;
             if (typeof close !== "string" || !(decimalPrice(close) > 0)) continue;
             bars.set(time, close);
@@ -288,11 +274,9 @@ function parseBinance(def, payload) {
         if (!bars.size) return null;
         const times = [...bars.keys()].sort((a, b) => a - b);
         const last = times[times.length - 1];
-        let day = Math.floor(last / 86400000) * 86400000;
-        if (last < newYorkClose(day)) day -= 86400000;
-        const start = newYorkClose(day);
-        const end = newYorkClose(day + 86400000);
-        if (new Date(end).getUTCFullYear() > 9999) return null;
+        // 以 UTC 00:00 切日，與 Yahoo 的加密幣、匯率共用同一條時間軸。
+        const start = Math.floor(last / 86400000) * 86400000;
+        const end = start + 86400000;
         const first = times.findIndex((time) => time >= start);
         if (first <= 0) return null;
         const previous = bars.get(times[first - 1]);

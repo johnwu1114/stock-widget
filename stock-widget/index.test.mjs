@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { binanceCases, winter } from "./binance-cases.mjs";
+import { binanceCases, basic } from "./binance-cases.mjs";
 import { inUtc, nightCases, nightInput } from "./night-chart-cases.mjs";
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
@@ -378,7 +378,7 @@ curl() {
     try {
         const result = spawnSync("/bin/bash", [], {
             input: mock + bashCommand(), encoding: "utf8",
-            env: { ...process.env, HOME: home, KLINES: winter.input.binance.XAUUSDT, YAHOO: winter.input.yahoo["GC=F"] },
+            env: { ...process.env, HOME: home, KLINES: basic.input.binance.XAUUSDT, YAHOO: basic.input.yahoo["GC=F"] },
         });
         assert.equal(result.status, 0, result.stderr);
         const { quoteJson, charts } = splitOutput(result.stdout);
@@ -387,10 +387,10 @@ curl() {
             "-sf", "--connect-timeout", "3", "--max-time", "6",
             "https://fapi.binance.com/fapi/v1/klines?symbol=XAUUSDT&interval=5m&limit=320",
         ]);
-        assert.deepEqual(quotes.find((q) => q.symbol === "XAU/USD"), winter.quote);
-        assert.deepEqual(structuredClone(charts["XAU/USD"]), winter.series);
+        assert.deepEqual(quotes.find((q) => q.symbol === "XAU/USD"), basic.quote);
+        assert.deepEqual(structuredClone(charts["XAU/USD"]), basic.series);
         const cache = join(home, "Library/Caches/uebersicht-stock-widget");
-        assert.equal(readFileSync(join(cache, "yahoo-GC_F.txt"), "utf8"), winter.input.yahoo["GC=F"]);
+        assert.equal(readFileSync(join(cache, "yahoo-GC_F.txt"), "utf8"), basic.input.yahoo["GC=F"]);
         assert.equal(readdirSync(cache).length, 13);
     } finally {
         rmSync(home, { recursive: true, force: true });

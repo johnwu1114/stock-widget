@@ -1,4 +1,4 @@
-// 日界與最後一根 K 都明列 UTC 時間，不用待測的夏令公式推算預期值。
+// 日界與最後一根 K 都明列 UTC 時間，不用待測的公式推算預期值。
 const ms = (iso) => Date.parse(iso + ":00Z");
 const bar = (time, close) => [time, "1", "2", "3", close];
 const quote = (price, change, changePct) => ({
@@ -29,8 +29,8 @@ function session(label, from, to, last) {
     return { label, input: input(JSON.stringify(rows)), quote: expectedQuote, series, binance: true };
 }
 
-export const winter = session("冬令，優先於 Yahoo 即時與快取", "2026-12-23T22:00", "2026-12-24T22:00", "2026-12-24T08:05");
-const start = ms("2026-12-23T22:00");
+export const basic = session("優先於 Yahoo 即時與快取", "2026-12-24T00:00", "2026-12-25T00:00", "2026-12-24T08:05");
+const start = ms("2026-12-24T00:00");
 const last = ms("2026-12-24T08:05");
 const mixed = [
     bar(last, "4444"), bar(start - 300000, "3980"), bar(start - 600000, "3900"),
@@ -43,15 +43,24 @@ const fallback = (label, payload) => ({
     label, input: input(payload), quote: quote("2,020.0", "+20.0", "+1.00%"), series: yahooSeries(2020),
 });
 
+// 請求固定抓 320 根：日末時當天佔 288 根，前面仍要留有昨收。
+const fullDay = Array.from({ length: 320 }, (_, i) => start + (i - 32) * 300000);
+const fullDayClose = (time) => (time < start ? 4000 : time === fullDay[319] ? 4040.05 : 4010);
+
 export const binanceCases = [
-    winter,
-    session("夏令 21:00 UTC", "2026-07-07T21:00", "2026-07-08T21:00", "2026-07-07T21:10"),
-    session("夏令開始，23 小時", "2026-03-07T22:00", "2026-03-08T21:00", "2026-03-08T20:55"),
-    session("夏令結束，25 小時", "2026-10-31T21:00", "2026-11-01T22:00", "2026-11-01T21:55"),
-    session("2027 夏令開始在 3/14，23 小時", "2027-03-13T22:00", "2027-03-14T21:00", "2027-03-14T20:55"),
-    session("2027-03-08 仍是冬令", "2027-03-07T22:00", "2027-03-08T22:00", "2027-03-08T21:55"),
-    session("2027 夏令結束在 11/7，25 小時", "2027-11-06T21:00", "2027-11-07T22:00", "2027-11-07T21:55"),
-    session("2027-11-01 仍是夏令", "2027-10-31T21:00", "2027-11-01T21:00", "2027-11-01T20:55"),
+    basic,
+    {
+        label: "日末完整 320 根，當天 288 根全畫",
+        input: input(JSON.stringify(fullDay.map((time) => bar(time, String(fullDayClose(time)))))),
+        quote: expectedQuote, binance: true,
+        series: {
+            ...basic.series, times: fullDay.slice(32).map((time) => time / 1000),
+            points: fullDay.slice(32).map(fullDayClose),
+        },
+    },
+    session("紐約 17:00 之後仍是同一天", "2026-12-24T00:00", "2026-12-25T00:00", "2026-12-24T23:55"),
+    session("美國夏令期間日界不變", "2026-07-08T00:00", "2026-07-09T00:00", "2026-07-08T21:10"),
+    session("美國夏令切換日仍是 24 小時", "2026-03-08T00:00", "2026-03-09T00:00", "2026-03-08T23:55"),
     {
         label: "恰好日界，報價可用但只有一根 K，不借 Yahoo 圖",
         input: input(JSON.stringify([bar(start - 300000, "4000"), bar(start, "3959.95")])),
@@ -61,16 +70,16 @@ export const binanceCases = [
         label: "首根晚於日界，保留毫秒，報價不經浮點捨入",
         input: input(JSON.stringify([bar(start - 1, "4000"), bar(start + 1, "4001"), bar(last, "4040.04999999999999")])),
         quote: quote("4,040.0", "+40.0", "+1.00%"), binance: true,
-        series: { ...winter.series, times: [(start + 1) / 1000, last / 1000], points: [4001, 4040.05] },
+        series: { ...basic.series, times: [(start + 1) / 1000, last / 1000], points: [4001, 4040.05] },
     },
-    { ...winter, label: "排序、同時間取最後有效值、壞 K 略過", input: input(JSON.stringify(mixed)) },
+    { ...basic, label: "排序、同時間取最後有效值、壞 K 略過", input: input(JSON.stringify(mixed)) },
     fallback("布林值不能當作昨收時間", JSON.stringify([bar(true, "4000"), bar(start, "4010")])),
     fallback("沒有日界前的 K", JSON.stringify([bar(start, "4010"), bar(last, "4020")])),
     fallback("沒有有效 K", JSON.stringify([bar(start - 1, "0"), bar(start, "bad")])),
     fallback("空陣列", "[]"),
     fallback("空字串", ""),
     fallback("非 JSON", "error"),
-    fallback("未加引號的 NaN 使整份 JSON 無效", winter.input.binance.XAUUSDT.replace("]]", "],NaN]")),
+    fallback("未加引號的 NaN 使整份 JSON 無效", basic.input.binance.XAUUSDT.replace("]]", "],NaN]")),
     fallback("非陣列", '{"code":-1}'),
     {
         label: "兩個即時來源都失敗，採用 Yahoo 快取", input: input("", "429"),

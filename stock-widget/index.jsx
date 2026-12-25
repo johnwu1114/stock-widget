@@ -156,15 +156,6 @@ def decimal_price(value):
         return None
     return chart_number(value)
 
-# 紐約 17:00 一定在當天的夏令切換之後。分別計算兩天的日界。
-def new_york_close(day):
-    march = datetime(day.year, 3, 8, 7, tzinfo=timezone.utc)
-    november = datetime(day.year, 11, 1, 6, tzinfo=timezone.utc)
-    spring = march + timedelta(days=(6 - march.weekday()) % 7)
-    fall = november + timedelta(days=(6 - november.weekday()) % 7)
-    noon = day.replace(hour=12)
-    return day.replace(hour=21 if spring <= noon < fall else 22)
-
 def parse_binance(quote_def, payload):
     # Python 預設接受未加引號的 NaN 與 Infinity，JS 的 JSON.parse 會拒絕整份回應。
     def reject_constant(value):
@@ -179,7 +170,7 @@ def parse_binance(quote_def, payload):
             if not isinstance(row, list) or len(row) < 5:
                 continue
             t, close = row[0], row[4]
-            # 兩版都只接受 Python datetime 可表示的年份（0001–9999）。
+            # 兩版都只接受西元 0001–9999 年的時間。
             if type(t) not in (int, float) or not -62135596800000 <= t < 253402300800000 or int(t) != t:
                 continue
             if isinstance(close, str) and (decimal_price(close) or 0) > 0:
@@ -190,11 +181,9 @@ def parse_binance(quote_def, payload):
 
         times = sorted(bars)
         last = times[-1]
-        day = datetime.fromtimestamp(last // 1000, timezone.utc).replace(hour=0, minute=0, second=0)
-        if last < new_york_close(day).timestamp() * 1000:
-            day -= timedelta(days=1)
-        start = int(new_york_close(day).timestamp())
-        end = int(new_york_close(day + timedelta(days=1)).timestamp())
+        # 以 UTC 00:00 切日，與 Yahoo 的加密幣、匯率共用同一條時間軸。
+        start = last // 86400000 * 86400
+        end = start + 86400
         previous = next((bars[t] for t in reversed(times) if t < start * 1000), None)
         if previous is None:
             return None

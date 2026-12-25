@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import vm from "node:vm";
-import { binanceCases, winter } from "../../stock-widget/binance-cases.mjs";
+import { binanceCases, basic } from "../../stock-widget/binance-cases.mjs";
 import { inUtc, nightCases, nightInput } from "../../stock-widget/night-chart-cases.mjs";
 
 const require = createRequire(import.meta.url);
@@ -522,7 +522,7 @@ function makeRuntime({ family = "medium", parameter = "", runsInWidget = true, f
 
 function fixtureResponder(request) {
     if (request.url.includes("query1.finance")) return yahooPayload(100, 99, [99, 101, 98]);
-    if (request.url.includes("fapi.binance")) return winter.input.binance.XAUUSDT;
+    if (request.url.includes("fapi.binance")) return basic.input.binance.XAUUSDT;
     if (request.url.includes("api.kraken")) return krakenPayload("81450.10000", "81500.90000");
     if (request.url.endsWith("/getChartData1M")) return nightInput().taifexChart.TXF;
     if (request.url.endsWith("/getQuoteList")) return nightInput().taifex.TXF;
@@ -678,12 +678,12 @@ test("UI 冒煙：small／medium／large 完整 main、欄位、顏色、時間�
             assert.ok(runtime.files.has("/documents/stock-widget/yahoo-_TWII.txt"));
             assert.ok(runtime.files.has("/documents/stock-widget/yahoo-TWD_X.txt"));
             assert.ok(runtime.files.has("/documents/stock-widget/yahoo-GC_F.txt"));
-            assert.ok(![...runtime.files.values()].includes(winter.input.binance.XAUUSDT));
-            assert.deepStrictEqual(JSON.parse(result.output).quotes.find((q) => q.symbol === "XAU/USD"), winter.quote);
+            assert.ok(![...runtime.files.values()].includes(basic.input.binance.XAUUSDT));
+            assert.deepStrictEqual(JSON.parse(result.output).quotes.find((q) => q.symbol === "XAU/USD"), basic.quote);
             assert.equal(runtime.files.get("/documents/stock-widget/last-success.txt"), NIGHT_NOW.toISOString());
             const shown = runtime.texts.map((element) => element.text);
             assert.ok(shown.includes("更新於 21:00"));
-            assert.equal(core.SCRIPT_VERSION, "v17");
+            assert.equal(core.SCRIPT_VERSION, "v18");
             assert.ok(shown.includes(core.SCRIPT_VERSION), "左下角要顯示版本，才分得出手機上跑的是哪一版");
             assert.equal(shown.includes("VALU.L"), family !== "small" || parameter === "left");
             assert.equal(shown.includes("USD/TWD"), family !== "small" || parameter !== "left");

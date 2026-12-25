@@ -130,7 +130,7 @@ BTC/ETH/USD-TWD 原本走 Coinbase。2026-10-17 實測 `api.coinbase.com` 被台
 ### 黃金走 Binance（不要改回以 GC=F 為主）
 
 - 主來源是 Binance 永續合約 `XAUUSDT`，`GC=F` 只當 fallback。Yahoo 對 CME 期貨以紐約午夜（台北 13:00）切日，之後數小時不給當天的 5 分 K，折線像已收盤（2026-12-24 實測到 20:57 仍沒有；`MGC=F`、`SI=F`、`ES=F`、`CL=F` 相同）。現貨 `XAUUSD=X` 2026-12-23 實測回 404。經過見 [docs/history.md](docs/history.md)〈黃金的來源〉。
-- 日界是紐約 17:00，夏令依美國規則手算（兩版不用 zoneinfo／Intl）。昨收取日界前最後一根 K 的 close，價格取最後一根 K 的 close。
+- 日界是 UTC 00:00（台北 08:00），與 BTC、ETH、USD/TWD 同一個日界，折線才對得齊，不要改回紐約 17:00（經過見同一段）。昨收取日界前最後一根 K 的 close，價格取最後一根 K 的 close。
 - 2026-12-24 實測比 `GC=F` 低 0.24%；週末現貨與期貨都休市，它仍在交易。Binance 失敗時數字、漲跌基準（COMEX 前一交易日結算價）與折線都改用 `GC=F`。
 
 ### TWII 夜盤切換
@@ -177,7 +177,7 @@ TWII 現貨 13:30 收盤，夜盤（15:00–隔日 05:00）只有期貨在交易
   - 本專案曾改成開盤線又改回昨收，經過見 [docs/history.md](docs/history.md)〈漲跌基準線〉。
 - y 軸最高只用到格高的 60%（上緣 `height × 0.4`、下緣 `height - 2`），依序列與漲跌基準的最小、最大值縮放。價格平穩的標的會把小波動放大：2026-12-23 IB01.L 有一根 5 分鐘 K 收在 122.90（其餘 123.06–123.12），畫成整個可用高度的尖刺（IB01.L 同日稍後換成 VT）。這是 Yahoo 的原始資料，不要過濾。
 - 兩版依畫面顯示的代號選圖。`TWII` 用 Yahoo `^TWII` 現貨，`TWII 夜` 用 TAIFEX 台指期近月 1 分 K。只有 normalizer 決定日夜盤切換，圖表不另判時段。`XAU/USD` 在 Binance 解析成功時畫 Binance 序列，否則畫 `GC=F`（數字與折線同源）。
-  - Binance 序列的時段是日界到下一個日界（夏令切換日 23／25 小時），取 openTime 在時段內的 K。不補即時價點，少於 2 點不畫，也不退回 `GC=F`。
+  - Binance 序列的時段是日界起 24 小時，取 openTime 在時段內的 K。不補即時價點，少於 2 點不畫，也不退回 `GC=F`。
   - 每次刷新先向 `getQuoteList` 取夜盤清單。跳過 `-P` 現貨，取第一筆期貨的 `SymbolID`。只接受英數字與連字號。取得合法代碼才 POST 到 `getChartData1M`。桌面版用 `TAIFEX_CHART_<cid>` 傳給 Python。
   - `getChartData1M` 沒有公開文件，是從 `mis.taifex.com.tw/futures/` 前端延遲載入的 `_nuxt/*.js` chunk 搜出來的（同處還有 `getChartDataTick`、`getChartData1M_mem`）。哪天失效，照同樣方法重找。
   - 時段從近月報價的 `CDate` 當天台北 15:00 到隔日 05:00。取 `Ticks` 第 1 欄時間與第 5 欄收盤價。早於 15:00 的時間算隔日。略過壞值與時段外的點。
@@ -265,7 +265,7 @@ TWII 現貨 13:30 收盤，夜盤（15:00–隔日 05:00）只有期貨在交易
 
 測試接著用 `python3 -c <抽出來的腳本>` 搭配手工構造的環境變數，斷言印出的 JSON。注意原始碼是 JS template literal，所以測試裡會用 `replaceAll("\\\\", "\\")` 把兩個反斜線還原成一個，寫新測試時請記得這點。
 
-夜盤折線的測資與預期值放在 [stock-widget/night-chart-cases.mjs](stock-widget/night-chart-cases.mjs)，兩份測試共用，並用 `inUtc` 在 UTC 時區下執行：本機是台北時區時，拿掉 `+08:00` 的錯誤也要測得出來。副檔名 `.mjs` 不符合〈這個 repo 是什麼〉⚠️ 那條的 widget 規則，所以放在 `stock-widget/` 也不會被當成 widget。Binance 的測資放在 [stock-widget/binance-cases.mjs](stock-widget/binance-cases.mjs)，作法相同；夏令測資要含起訖不在 3/8、11/1 的年份（例如 2027），否則「推到週日」寫錯也測不出來。
+夜盤折線的測資與預期值放在 [stock-widget/night-chart-cases.mjs](stock-widget/night-chart-cases.mjs)，兩份測試共用，並用 `inUtc` 在 UTC 時區下執行：本機是台北時區時，拿掉 `+08:00` 的錯誤也要測得出來。副檔名 `.mjs` 不符合〈這個 repo 是什麼〉⚠️ 那條的 widget 規則，所以放在 `stock-widget/` 也不會被當成 widget。Binance 的測資放在 [stock-widget/binance-cases.mjs](stock-widget/binance-cases.mjs)，作法相同。
 
 ## 看實際畫面與突變測試
 
